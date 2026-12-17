@@ -1,0 +1,46 @@
+# AGENTS.md
+
+Guidance for coding agents working on **DBView**, a Tauri desktop database client for MySQL / MariaDB (and later PostgreSQL).
+
+## Project overview
+
+DBView is a personal desktop app: connect to databases, browse schemas, run SQL, and inspect results. The current focus is **v1** as specified in `docs/v1/features.md`.
+
+**Stack:** TypeScript + React (Vite) frontend, Rust backend via Tauri 2, package manager `pnpm`.
+
+## Setup
+
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+Frontend only: `pnpm dev`. Production build: `pnpm tauri build`.
+
+## Build & test
+
+- Typecheck / frontend build: `pnpm build` (`tsc && vite build`)
+- Full app: `pnpm tauri build`
+- Prefer verifying changes with the relevant check above before claiming done
+
+## Code style
+
+- Match existing TypeScript/React and Rust patterns in the repo
+- Prefer small, focused modules; avoid drive-by refactors
+- Do not invent APIs or features outside the agreed v1 scope without asking
+
+## Safe vs ask first
+
+**Do without asking:** read code/docs, run install/dev/build/tests, make scoped edits that implement the current task.
+
+**Ask first:** dependency or Tauri/Rust major upgrades, deleting data or credentials, changing product scope beyond the current docs, force-push / destructive git, commits unless the user requested them.
+
+## Domain notes
+
+- Prefer documented product behavior in `docs/` over inventing UX
+- Secrets belong in the OS credential store (see design docs), not in plain config
+- When docs and code disagree, call it out and align with the user
+
+## Pull requests
+
+Only create commits or PRs when the user asks. Follow the user’s git/PR rules when they do.

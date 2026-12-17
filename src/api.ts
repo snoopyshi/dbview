@@ -1,0 +1,76 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Connection,
+  ConnectionDraft,
+  SchemaDatabase,
+} from "./types";
+
+const DESKTOP_ONLY = "请在 DBView 桌面窗口中使用连接功能";
+
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    throw new Error(DESKTOP_ONLY);
+  }
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    throw new Error(typeof error === "string" ? error : String(error));
+  }
+}
+
+export function listConnections() {
+  return call<Connection[]>("list_connections");
+}
+
+export function saveConnection(draft: ConnectionDraft) {
+  return call<Connection>("save_connection", {
+    input: {
+      id: draft.id ?? null,
+      name: draft.name,
+      host: draft.host,
+      port: draft.port,
+      database: draft.database,
+      username: draft.username,
+      ssl: draft.ssl,
+      password: draft.password,
+    },
+  });
+}
+
+export function deleteConnection(id: string) {
+  return call<void>("delete_connection", { id });
+}
+
+export function testConnection(draft: ConnectionDraft) {
+  return call<void>("test_connection", {
+    input: {
+      id: draft.id ?? null,
+      host: draft.host,
+      port: draft.port,
+      database: draft.database,
+      username: draft.username,
+      ssl: draft.ssl,
+      password: draft.password,
+    },
+  });
+}
+
+export function connect(id: string) {
+  return call<Connection>("connect", { id });
+}
+
+export function disconnect() {
+  return call<void>("disconnect");
+}
+
+export function listSchema() {
+  return call<SchemaDatabase[]>("list_schema");
+}
+
+export function refreshSchema() {
+  return call<SchemaDatabase[]>("refresh_schema");
+}
