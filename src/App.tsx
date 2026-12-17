@@ -326,7 +326,7 @@ export default function App() {
       {pendingDelete ? (
         <ConfirmDialog
           title="确认删除连接"
-          description={`将删除连接「${pendingDelete.name}」，并清除系统钥匙串中的密码。`}
+          description={`将删除连接「${pendingDelete.name}」，并清除本机保存的密码。`}
           confirmLabel="删除"
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void handleDeleteConnection()}

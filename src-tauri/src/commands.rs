@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::mysql::{self, Session};
 use crate::schema_cache::{delete_schema_cache, load_schema_cache, save_schema_cache};
-use crate::secrets::{KeyringStore, SecretStore};
+use crate::secrets::{FileSecretStore, SecretStore};
 use crate::store::{load_connections, save_connections};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +31,7 @@ pub enum SessionSlot {
 pub struct AppState {
     pub store_path: PathBuf,
     pub cache_dir: PathBuf,
-    pub secrets: KeyringStore,
+    pub secrets: FileSecretStore,
     pub live: Mutex<SessionSlot>,
     pub session_changed: Notify,
     pub epoch: AtomicU64,
@@ -47,7 +47,7 @@ impl AppState {
         Ok(Self {
             store_path: dir.join("connections.json"),
             cache_dir: dir.join("schema-cache"),
-            secrets: KeyringStore,
+            secrets: FileSecretStore::new(dir.join("passwords.json")),
             live: Mutex::new(SessionSlot::Empty),
             session_changed: Notify::new(),
             epoch: AtomicU64::new(0),
@@ -360,7 +360,7 @@ pub async fn delete_connection(state: State<'_, AppState>, id: String) -> Result
     let mut records = load_connections(&state.store_path)?;
     records.retain(|item| item.id != id);
     save_connections(&state.store_path, &records)?;
-    // 连接记录已删除后，缓存必须清掉；钥匙串失败不能挡住这一步。
+    // 连接记录已删除后，缓存必须清掉；本地密码删除失败不能挡住这一步。
     delete_schema_cache(&state.cache_dir, &id)?;
     state.secrets.delete_password(&id)?;
     Ok(())

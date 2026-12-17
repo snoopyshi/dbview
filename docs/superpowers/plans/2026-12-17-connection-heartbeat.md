@@ -20,7 +20,7 @@
 - `Session::ping` 执行 `SELECT 1`
 - 会话槽位：`Empty` / `Live` / `Reconnecting`
 - `connect` 成功后启动心跳；`disconnect` / 删除当前连接时停止
-- ping 失败或命令发现断线：用原连接 id + 钥匙串密码重连一次
+- ping 失败或命令发现断线：用原连接 id + 本机保存的密码重连一次
 - 成功发 `session-restored`；失败发 `session-lost`
 - 命令因断线失败且重连成功时，返回「连接已恢复，请重新执行」，不重放 SQL
 

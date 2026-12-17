@@ -83,7 +83,7 @@ export function ConnectionDialog({
             {editing ? "编辑连接" : "新建连接"}
           </div>
           <div className="dialog-sub">
-            密码写入系统钥匙串，不会出现在连接列表
+            密码保存在本机，不会出现在连接列表
             {editing ? "。密码留空则保持原密码" : ""}
           </div>
         </div>

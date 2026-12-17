@@ -38,7 +38,7 @@ Frontend only: `pnpm dev`. Production build: `pnpm tauri build`.
 ## Domain notes
 
 - Prefer documented product behavior in `docs/` over inventing UX
-- Secrets belong in the OS credential store (see design docs), not in plain config
+- Secrets stay in the app data directory (`passwords.json`), not in `connections.json` and not in the UI
 - When docs and code disagree, call it out and align with the user
 
 ## Pull requests
