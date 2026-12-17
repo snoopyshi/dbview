@@ -457,6 +457,12 @@ button {
   padding: 12px;
 }
 
+.results-body.has-grid {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
 .results-empty {
   height: 100%;
   min-height: 160px;
@@ -473,39 +479,23 @@ button {
   color: var(--ink-soft);
 }
 
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
+.result-grid {
+  flex: 1;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
   font-family: var(--mono);
-  font-size: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fff;
+  --rdg-font-size: 12px;
+  --rdg-color: var(--ink);
+  --rdg-background-color: #fff;
+  --rdg-header-background-color: var(--panel-2);
+  --rdg-row-hover-background-color: var(--cyan-soft);
+  --rdg-border-color: var(--line);
+  --rdg-selection-color: var(--teal);
 }
 
-.data-table th {
-  text-align: left;
-  background: var(--panel-2);
-  color: var(--muted);
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-  font-weight: 700;
-}
-
-.data-table td {
-  padding: 9px 12px;
-  border-bottom: 1px solid #eef2f7;
-  color: var(--ink);
+.result-grid .rdg-cell {
   cursor: pointer;
-}
-
-.data-table td:hover {
-  background: var(--cyan-soft);
-}
-
-.data-table tr:last-child td {
-  border-bottom: none;
 }
 
 .exec-panel {

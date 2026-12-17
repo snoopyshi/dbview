@@ -1,4 +1,7 @@
-import type { ResultTab } from "../types";
+import { useMemo } from "react";
+import { DataGrid, type Column } from "react-data-grid";
+import "react-data-grid/lib/styles.css";
+import type { ResultTab, SqlRowsResult } from "../types";
 
 export type ResultView =
   | { kind: "idle" }
@@ -10,14 +13,64 @@ type ResultsPanelProps = {
   onSelectTab?: (index: number) => void;
 };
 
+type ResultGridRow = {
+  __rowId: string;
+  [columnKey: string]: string;
+};
+
 function tabLabel(item: ResultTab, index: number) {
   if (item.kind === "error") return `错误 ${item.statementIndex}`;
   return `结果 ${index + 1}`;
 }
 
+function columnKey(index: number) {
+  return `c${index}`;
+}
+
+function ResultGrid({ result }: { result: SqlRowsResult }) {
+  const columns = useMemo<Column<ResultGridRow>[]>(
+    () =>
+      result.columns.map((name, index) => ({
+        key: columnKey(index),
+        name,
+        resizable: true,
+      })),
+    [result.columns],
+  );
+
+  const rows = useMemo<ResultGridRow[]>(
+    () =>
+      result.rows.map((row, rowIndex) => {
+        const item: ResultGridRow = { __rowId: String(rowIndex) };
+        row.forEach((cell, columnIndex) => {
+          item[columnKey(columnIndex)] = cell;
+        });
+        return item;
+      }),
+    [result.rows],
+  );
+
+  return (
+    <DataGrid
+      className="rdg-light result-grid"
+      columns={columns}
+      rows={rows}
+      getRowKey={(row) => row.__rowId}
+      defaultColumnOptions={{ resizable: true }}
+      onCellClick={(args) => {
+        const value = args.row[args.column.key];
+        if (typeof value === "string") {
+          void navigator.clipboard.writeText(value);
+        }
+      }}
+    />
+  );
+}
+
 export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
   const active =
     view.kind === "batch" ? view.items[view.activeIndex] ?? view.items[0] : null;
+  const showGrid = active?.kind === "rows";
 
   return (
     <section className="results-pane">
@@ -42,7 +95,7 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
         )}
       </div>
 
-      <div className="results-body">
+      <div className={`results-body${showGrid ? " has-grid" : ""}`}>
         {view.kind === "idle" || view.kind === "empty" ? (
           <div className="results-empty">
             <strong>{view.kind === "idle" ? "等待查询" : "打开连接后执行查询"}</strong>
@@ -50,34 +103,7 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
           </div>
         ) : null}
 
-        {active?.kind === "rows" ? (
-          <table className="data-table">
-            <thead>
-              <tr>
-                {active.columns.map((col) => (
-                  <th key={col}>{col}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {active.rows.map((row, i) => (
-                <tr key={`${row[0] ?? ""}-${i}`}>
-                  {row.map((cell, j) => (
-                    <td
-                      key={`${i}-${j}`}
-                      title="单击复制"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(cell);
-                      }}
-                    >
-                      {cell}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
+        {active?.kind === "rows" ? <ResultGrid result={active} /> : null}
 
         {active?.kind === "exec" ? (
           <div className="exec-panel">
