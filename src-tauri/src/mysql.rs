@@ -6,10 +6,37 @@ use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Column, Conn, Opts, OptsBuilder, Row, SslOpts, Value};
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::future::Future;
+use std::time::{Duration, Instant};
 
 const MAX_RESULT_ROWS: usize = 1000;
 const MAX_BINARY_HEX_CHARS: usize = 32;
+pub const CONNECT_TIMEOUT_SECS: u64 = 30;
+
+pub fn connect_timeout_error() -> String {
+    format!("connection timed out after {CONNECT_TIMEOUT_SECS}s")
+}
+
+pub fn is_connect_timeout(message: &str) -> bool {
+    message.contains("connection timed out after") && message.ends_with('s')
+}
+
+async fn with_connect_timeout_secs<T, Fut>(secs: u64, fut: Fut) -> Result<T, String>
+where
+    Fut: Future<Output = Result<T, String>>,
+{
+    match tokio::time::timeout(Duration::from_secs(secs), fut).await {
+        Ok(result) => result,
+        Err(_) => Err(connect_timeout_error()),
+    }
+}
+
+async fn with_connect_timeout<T, Fut>(fut: Fut) -> Result<T, String>
+where
+    Fut: Future<Output = Result<T, String>>,
+{
+    with_connect_timeout_secs(CONNECT_TIMEOUT_SECS, fut).await
+}
 
 //链接会话
 pub struct Session {
@@ -56,7 +83,7 @@ pub async fn open_conn(
     ssl: bool,
 ) -> Result<Conn, String> {
     let opts = build_opts(host, port, database, username, password, ssl);
-    Conn::new(opts).await.map_err(format_mysql_error)
+    with_connect_timeout(async { Conn::new(opts).await.map_err(format_mysql_error) }).await
 }
 
 pub async fn test_connection(input: &TestConnectionInput) -> Result<(), String> {
@@ -392,6 +419,24 @@ mod format_tests {
             format_value(&Value::Time(true, 1, 2, 3, 4, 0), false),
             "-26:03:04"
         );
+    }
+
+    #[test]
+    fn connect_timeout_message_is_detectable() {
+        let message = connect_timeout_error();
+        assert!(is_connect_timeout(&message), "{message}");
+        assert!(!is_connect_timeout("Input/output error: Operation timed out"));
+    }
+
+    #[tokio::test]
+    async fn with_connect_timeout_returns_timeout_error() {
+        let result = with_connect_timeout_secs(0, async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok::<(), String>(())
+        })
+        .await;
+        let err = result.expect_err("should time out");
+        assert!(is_connect_timeout(&err), "{err}");
     }
 }
 

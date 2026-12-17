@@ -390,6 +390,7 @@ pub async fn connect(
     id: String,
 ) -> Result<ConnectionRecord, String> {
     disconnect_live(&state).await?;
+    let connect_epoch = current_epoch(&state);
     let records = load_connections(&state.store_path)?;
     let record = records
         .into_iter()
@@ -397,6 +398,10 @@ pub async fn connect(
         .ok_or_else(|| "连接不存在".to_string())?;
     let password = state.secrets.get_password(&record.id)?;
     let session = Session::connect(&record, &password).await?;
+    if current_epoch(&state) != connect_epoch {
+        let _ = session.disconnect().await;
+        return Err("连接已取消".into());
+    }
     let epoch = current_epoch(&state);
     {
         let mut guard = state.live.lock().await;

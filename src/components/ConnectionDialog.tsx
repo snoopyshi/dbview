@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Connection, ConnectionDraft } from "../types";
+import { ErrorBanner } from "./ErrorBanner";
 
 type TestStatus =
   | { kind: "idle" }
@@ -31,6 +32,7 @@ export function ConnectionDialog({
   const [testStatus, setTestStatus] = useState<TestStatus>({ kind: "idle" });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const testGenerationRef = useRef(0);
 
   function currentDraft(): ConnectionDraft {
     return {
@@ -46,16 +48,31 @@ export function ConnectionDialog({
   }
 
   async function handleTest() {
+    const generation = ++testGenerationRef.current;
     setTestStatus({ kind: "testing" });
     try {
       await onTest(currentDraft());
+      if (generation !== testGenerationRef.current) {
+        return;
+      }
       setTestStatus({ kind: "success" });
     } catch (error) {
+      if (generation !== testGenerationRef.current) {
+        return;
+      }
       setTestStatus({
         kind: "failure",
         message: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  function cancelTest() {
+    if (testStatus.kind !== "testing") {
+      return;
+    }
+    testGenerationRef.current += 1;
+    setTestStatus({ kind: "idle" });
   }
 
   async function handleSave() {
@@ -93,7 +110,7 @@ export function ConnectionDialog({
             <div className="banner banner-success">连接成功</div>
           ) : null}
           {testStatus.kind === "failure" ? (
-            <div className="banner banner-danger">{testStatus.message}</div>
+            <ErrorBanner message={testStatus.message} className="banner banner-danger" />
           ) : null}
           {saveError ? <div className="banner banner-danger">{saveError}</div> : null}
 
@@ -154,14 +171,24 @@ export function ConnectionDialog({
         </div>
 
         <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => void handleTest()}
-            disabled={testStatus.kind === "testing"}
-          >
-            {testStatus.kind === "testing" ? "测试中…" : "测试连接"}
-          </button>
+          {testStatus.kind === "testing" ? (
+            <div className="dialog-test-actions">
+              <button type="button" className="btn btn-outline" disabled>
+                测试中…
+              </button>
+              <button type="button" className="btn btn-outline" onClick={cancelTest}>
+                终止
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => void handleTest()}
+            >
+              测试连接
+            </button>
+          )}
           <div className="dialog-foot-right">
             <button type="button" className="btn btn-ghost" onClick={onClose}>
               取消

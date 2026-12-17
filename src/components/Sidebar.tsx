@@ -4,6 +4,7 @@ import type { Connection, SchemaDatabase } from "../types";
 type SidebarProps = {
   connections: Connection[];
   activeConnectionId: string | null;
+  connectingId: string | null;
   schema: SchemaDatabase[] | null;
   schemaError: string | null;
   preferredDatabase: string | null;
@@ -26,6 +27,7 @@ function columnMeta(column: SchemaDatabase["tables"][number]["columns"][number])
 export function Sidebar({
   connections,
   activeConnectionId,
+  connectingId,
   schema,
   schemaError,
   preferredDatabase,
@@ -85,13 +87,18 @@ export function Sidebar({
       ) : null}
 
       {connections.map((conn) => {
-        const active = conn.id === activeConnectionId;
+        const connecting = conn.id === connectingId;
+        const active = conn.id === activeConnectionId && !connectingId;
         return (
-          <div key={conn.id} className={`conn-card${active ? " active" : ""}`}>
+          <div
+            key={conn.id}
+            className={`conn-card${active ? " active" : ""}${connecting ? " connecting" : ""}`}
+          >
             <button
               type="button"
               className="conn-main"
               onClick={() => onSelectConnection(conn.id)}
+              disabled={connectingId !== null}
             >
               <div className="conn-top">
                 <div>
@@ -100,7 +107,14 @@ export function Sidebar({
                     {conn.host}:{conn.port}
                   </div>
                 </div>
-                {active ? <span className="badge">当前</span> : null}
+                {connecting ? (
+                  <span className="badge connecting">
+                    <span className="spinner spinner-sm" aria-hidden />
+                    连接中
+                  </span>
+                ) : active ? (
+                  <span className="badge">当前</span>
+                ) : null}
               </div>
             </button>
             <div className="conn-actions">
@@ -129,7 +143,7 @@ export function Sidebar({
           type="button"
           className="btn btn-outline"
           onClick={onRefreshSchema}
-          disabled={!activeConnectionId || schemaRefreshing}
+          disabled={!activeConnectionId || !!connectingId || schemaRefreshing}
         >
           {schemaRefreshing ? "刷新中…" : "Refresh"}
         </button>
@@ -137,7 +151,9 @@ export function Sidebar({
 
       <div className="tree">
         {schemaError ? <div className="tree-empty">{schemaError}</div> : null}
-        {!activeConnectionId ? (
+        {connectingId ? (
+          <div className="tree-empty">正在连接…</div>
+        ) : !activeConnectionId ? (
           <div className="tree-empty">打开连接后显示库表结构</div>
         ) : !schema && !schemaError ? (
           <div className="tree-empty">正在读取库表结构…</div>

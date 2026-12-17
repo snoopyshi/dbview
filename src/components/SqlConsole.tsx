@@ -3,19 +3,23 @@ import { useRef, useState } from "react";
 type SqlConsoleProps = {
   sql: string;
   connected: boolean;
+  connecting: boolean;
   executing: boolean;
   sessionLabel: string;
   onSqlChange: (value: string) => void;
   onExecute: (sql: string) => void;
+  onCancelConnecting?: () => void;
 };
 
 export function SqlConsole({
   sql,
   connected,
+  connecting,
   executing,
   sessionLabel,
   onSqlChange,
   onExecute,
+  onCancelConnecting,
 }: SqlConsoleProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectionRef = useRef({ start: 0, end: 0 });
@@ -52,10 +56,25 @@ export function SqlConsole({
           >
             执行
           </button>
-          <span className={`session-pill${connected ? "" : " offline"}`}>
-            {connected ? <span className="session-dot" /> : null}
+          <span
+            className={`session-pill${connecting ? " connecting" : connected ? "" : " offline"}`}
+          >
+            {connecting ? (
+              <span className="spinner spinner-sm" aria-hidden />
+            ) : connected ? (
+              <span className="session-dot" />
+            ) : null}
             {sessionLabel}
           </span>
+          {connecting ? (
+            <button
+              type="button"
+              className="btn btn-outline btn-compact"
+              onClick={onCancelConnecting}
+            >
+              终止
+            </button>
+          ) : null}
         </div>
         <span className="hint">{hasSelection ? "将执行选区" : "有选区执行选区 · 否则全文"}</span>
       </div>

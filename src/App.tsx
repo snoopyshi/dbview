@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectionDialog } from "./components/ConnectionDialog";
+import { ErrorBanner } from "./components/ErrorBanner";
 import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SqlConsole } from "./components/SqlConsole";
@@ -61,9 +62,11 @@ export default function App() {
   const [pendingDelete, setPendingDelete] = useState<Connection | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [executing, setExecuting] = useState(false);
   const activeConnectionIdRef = useRef<string | null>(null);
+  const connectGenerationRef = useRef(0);
   activeConnectionIdRef.current = activeConnectionId;
 
   const activeConnection = useMemo(
@@ -71,10 +74,17 @@ export default function App() {
     [connections, activeConnectionId],
   );
 
-  const connected = activeConnection !== null;
-  const sessionLabel = connected
-    ? `${activeConnection.name} / ${activeConnection.database || "default"}`
-    : "未连接";
+  const connectingConnection = useMemo(
+    () => connections.find((c) => c.id === connectingId) ?? null,
+    [connections, connectingId],
+  );
+
+  const connected = activeConnection !== null && connectingId === null;
+  const sessionLabel = connectingConnection
+    ? `正在连接 ${connectingConnection.name}…`
+    : connected
+      ? `${activeConnection.name} / ${activeConnection.database || "default"}`
+      : "未连接";
 
   async function refreshConnections() {
     const next = await listConnections();
@@ -121,27 +131,58 @@ export default function App() {
   }
 
   async function openConnection(id: string) {
+    const generation = ++connectGenerationRef.current;
     setBusy(true);
+    setConnectingId(id);
     setBanner(null);
     setSchema(null);
     setSchemaError(null);
     try {
       const record = await connect(id);
+      if (generation !== connectGenerationRef.current) {
+        await disconnect().catch(() => undefined);
+        return;
+      }
       setActiveConnectionId(record.id);
       setSelectedColumn(null);
       setResultView({ kind: "idle" });
       try {
         setSchema(await listSchema());
       } catch (error) {
+        if (generation !== connectGenerationRef.current) {
+          return;
+        }
         setSchema(null);
         setSchemaError(error instanceof Error ? error.message : String(error));
       }
     } catch (error) {
+      if (generation !== connectGenerationRef.current) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "连接已取消") {
+        return;
+      }
       clearSessionUi();
-      setBanner(error instanceof Error ? error.message : String(error));
+      setBanner(message);
     } finally {
-      setBusy(false);
+      if (generation === connectGenerationRef.current) {
+        setConnectingId(null);
+        setBusy(false);
+      }
     }
+  }
+
+  function cancelConnecting() {
+    if (connectingId === null) {
+      return;
+    }
+    connectGenerationRef.current += 1;
+    setConnectingId(null);
+    setBusy(false);
+    clearSessionUi();
+    setBanner(null);
+    void disconnect().catch(() => undefined);
   }
 
   async function closeConnection() {
@@ -279,6 +320,7 @@ export default function App() {
         <Sidebar
           connections={connections}
           activeConnectionId={activeConnectionId}
+          connectingId={connectingId}
           schema={schema}
           schemaError={schemaError}
           preferredDatabase={activeConnection?.database || null}
@@ -292,14 +334,16 @@ export default function App() {
           onRefreshSchema={() => void handleRefreshSchema()}
         />
         <div className="main">
-          {banner ? <div className="app-banner">{banner}</div> : null}
+          {banner ? <ErrorBanner message={banner} /> : null}
           <SqlConsole
             sql={sql}
             connected={connected}
+            connecting={connectingId !== null}
             executing={executing}
             sessionLabel={sessionLabel}
             onSqlChange={setSql}
             onExecute={(sqlText) => void runSql(sqlText)}
+            onCancelConnecting={cancelConnecting}
           />
           <ResultsPanel
             view={resultView}

@@ -219,6 +219,12 @@ button {
   box-shadow: 0 8px 18px rgba(15, 118, 110, 0.08);
 }
 
+.conn-card.connecting {
+  background: #fff;
+  border-color: #99f6e4;
+  box-shadow: 0 8px 18px rgba(15, 118, 110, 0.08);
+}
+
 .conn-top {
   display: flex;
   justify-content: space-between;
@@ -259,6 +265,34 @@ button {
   font-size: 12px;
 }
 
+.error-banner-expandable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error-banner-summary {
+  font-weight: 650;
+}
+
+.error-banner-details summary {
+  cursor: pointer;
+  font-size: 11px;
+  opacity: 0.85;
+  user-select: none;
+}
+
+.error-banner-raw {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.04);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .badge {
   height: 18px;
   padding: 0 7px;
@@ -269,7 +303,13 @@ button {
   font-weight: 700;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.badge.connecting {
+  background: #ffedd5;
+  color: #c2410c;
 }
 
 .tree {
@@ -318,11 +358,33 @@ button {
 
 /* Main */
 .main {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--panel);
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--teal);
+  animation: spin 0.8s linear infinite;
+}
+
+.spinner-sm {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .sql-pane {
@@ -367,6 +429,12 @@ button {
   background: var(--panel-2);
   border-color: var(--line);
   color: var(--muted);
+}
+
+.session-pill.connecting {
+  background: #ffedd5;
+  border-color: #fdba74;
+  color: #9a3412;
 }
 
 .session-dot {
@@ -620,6 +688,18 @@ button {
   display: flex;
   gap: 8px;
   margin-left: auto;
+}
+
+.dialog-test-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-compact {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
 }
 
 .field label {
