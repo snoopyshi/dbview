@@ -1,18 +1,45 @@
+import { useRef, useState } from "react";
+
 type SqlConsoleProps = {
   sql: string;
   connected: boolean;
+  executing: boolean;
   sessionLabel: string;
   onSqlChange: (value: string) => void;
-  onExecute: () => void;
+  onExecute: (sql: string) => void;
 };
 
 export function SqlConsole({
   sql,
   connected,
+  executing,
   sessionLabel,
   onSqlChange,
   onExecute,
 }: SqlConsoleProps) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const selectionRef = useRef({ start: 0, end: 0 });
+  const [hasSelection, setHasSelection] = useState(false);
+
+  function captureSelection() {
+    const el = textareaRef.current;
+    if (!el) return;
+    selectionRef.current = { start: el.selectionStart, end: el.selectionEnd };
+    setHasSelection(el.selectionStart !== el.selectionEnd);
+  }
+
+  function sqlToRun() {
+    const { start, end } = selectionRef.current;
+    if (start !== end) {
+      const from = Math.min(start, end);
+      const to = Math.max(start, end);
+      return sql.slice(from, to);
+    }
+    return sql;
+  }
+
+  const runnable = sqlToRun().trim().length > 0;
+
   return (
     <section className="sql-pane">
       <div className="toolbar">
@@ -20,8 +47,8 @@ export function SqlConsole({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={onExecute}
-            disabled={!connected || !sql.trim()}
+            onClick={() => onExecute(sqlToRun())}
+            disabled={!connected || executing || !runnable}
           >
             执行
           </button>
@@ -30,12 +57,21 @@ export function SqlConsole({
             {sessionLabel}
           </span>
         </div>
-        <span className="hint">有选区执行选区 · 否则全文</span>
+        <span className="hint">{hasSelection ? "将执行选区" : "有选区执行选区 · 否则全文"}</span>
       </div>
       <textarea
+        ref={textareaRef}
         className={`sql-editor${connected ? "" : " placeholder-mode"}`}
         value={sql}
-        onChange={(e) => onSqlChange(e.target.value)}
+        onChange={(e) => {
+          onSqlChange(e.target.value);
+          selectionRef.current = { start: 0, end: 0 };
+          setHasSelection(false);
+        }}
+        onSelect={captureSelection}
+        onKeyUp={captureSelection}
+        onMouseUp={captureSelection}
+        onBlur={captureSelection}
         spellCheck={false}
         placeholder="-- 打开连接后在此编写 SQL"
       />

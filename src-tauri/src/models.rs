@@ -67,3 +67,35 @@ pub struct SchemaCacheFile {
     pub fetched_at: String,
     pub databases: Vec<SchemaDatabase>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind")]
+pub enum SqlStatementResult {
+    #[serde(rename = "rows", rename_all = "camelCase")]
+    Rows {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        truncated: bool,
+        row_count: usize,
+        duration_ms: u64,
+    },
+    #[serde(rename = "exec", rename_all = "camelCase")]
+    Exec {
+        affected_rows: u64,
+        message: String,
+        duration_ms: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRestoredEvent {
+    pub connection_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLostEvent {
+    pub connection_id: String,
+    pub message: String,
+}

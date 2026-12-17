@@ -8,6 +8,15 @@ export type Connection = {
   ssl: boolean;
 };
 
+export type SessionRestoredEvent = {
+  connectionId: string;
+};
+
+export type SessionLostEvent = {
+  connectionId: string;
+  message: string;
+};
+
 export type ConnectionDraft = Omit<Connection, "id"> & {
   id?: string;
   password: string;
@@ -38,3 +47,24 @@ export type QueryResult = {
   rowCount: number;
   durationMs: number;
 };
+
+export type SqlRowsResult = QueryResult & { kind: "rows" };
+
+export type SqlExecResult = {
+  kind: "exec";
+  affectedRows: number;
+  message: string;
+  durationMs: number;
+};
+
+export type SqlStatementResult = SqlRowsResult | SqlExecResult;
+
+export type SqlErrorResult = {
+  kind: "error";
+  statementIndex: number;
+  code: number;
+  message: string;
+  durationMs: number;
+};
+
+export type ResultTab = SqlStatementResult | SqlErrorResult;

@@ -25,7 +25,8 @@ pub fn run() {
             commands::connect,
             commands::disconnect,
             commands::list_schema,
-            commands::refresh_schema
+            commands::refresh_schema,
+            commands::execute_sql
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

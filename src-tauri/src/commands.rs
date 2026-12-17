@@ -1,25 +1,41 @@
 use crate::models::{
-    ConnectionRecord, SaveConnectionInput, SchemaDatabase, TestConnectionInput,
+    ConnectionRecord, SaveConnectionInput, SchemaDatabase, SessionLostEvent, SessionRestoredEvent,
+    SqlStatementResult, TestConnectionInput,
 };
 use crate::mysql::{self, Session};
 use crate::schema_cache::{delete_schema_cache, load_schema_cache, save_schema_cache};
 use crate::secrets::{KeyringStore, SecretStore};
 use crate::store::{load_connections, save_connections};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
-use tokio::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{Mutex, MutexGuard, Notify};
+
+const DEFAULT_HEARTBEAT_SECS: u64 = 30;
+const SESSION_RESTORED_EVENT: &str = "session-restored";
+const SESSION_LOST_EVENT: &str = "session-lost";
+const RESTORED_RETRY_MESSAGE: &str = "连接已恢复，请重新执行";
 
 pub struct LiveSession {
     pub connection_id: String,
     pub session: Session,
 }
 
+pub enum SessionSlot {
+    Empty,
+    Live(LiveSession),
+    Reconnecting { connection_id: String },
+}
+
 pub struct AppState {
     pub store_path: PathBuf,
     pub cache_dir: PathBuf,
     pub secrets: KeyringStore,
-    pub live: Mutex<Option<LiveSession>>,
+    pub live: Mutex<SessionSlot>,
+    pub session_changed: Notify,
+    pub epoch: AtomicU64,
+    pub app: AppHandle,
 }
 
 impl AppState {
@@ -32,7 +48,10 @@ impl AppState {
             store_path: dir.join("connections.json"),
             cache_dir: dir.join("schema-cache"),
             secrets: KeyringStore,
-            live: Mutex::new(None),
+            live: Mutex::new(SessionSlot::Empty),
+            session_changed: Notify::new(),
+            epoch: AtomicU64::new(0),
+            app: app.clone(),
         })
     }
 }
@@ -45,15 +64,228 @@ fn new_id() -> String {
     format!("conn-{millis}")
 }
 
+fn heartbeat_interval() -> Duration {
+    std::env::var("DBVIEW_HEARTBEAT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(DEFAULT_HEARTBEAT_SECS))
+}
+
+fn current_epoch(state: &AppState) -> u64 {
+    state.epoch.load(Ordering::SeqCst)
+}
+
+fn bump_epoch(state: &AppState) -> u64 {
+    let next = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    state.session_changed.notify_waiters();
+    next
+}
+
+async fn take_live_session(state: &AppState) -> Option<LiveSession> {
+    let mut guard = state.live.lock().await;
+    match std::mem::replace(&mut *guard, SessionSlot::Empty) {
+        SessionSlot::Live(live) => Some(live),
+        SessionSlot::Empty | SessionSlot::Reconnecting { .. } => None,
+    }
+}
+
 async fn disconnect_live(state: &AppState) -> Result<(), String> {
-    let previous = {
-        let mut guard = state.live.lock().await;
-        guard.take()
-    };
-    if let Some(live) = previous {
+    bump_epoch(state);
+    if let Some(live) = take_live_session(state).await {
         live.session.disconnect().await?;
     }
+    state.session_changed.notify_waiters();
     Ok(())
+}
+
+async fn lock_live<'a>(state: &'a AppState) -> Result<MutexGuard<'a, SessionSlot>, String> {
+    loop {
+        let notified = state.session_changed.notified();
+        let guard = state.live.lock().await;
+        match &*guard {
+            SessionSlot::Live(_) => return Ok(guard),
+            SessionSlot::Empty => return Err("当前没有打开的连接".into()),
+            SessionSlot::Reconnecting { .. } => {
+                drop(guard);
+                notified.await;
+            }
+        }
+    }
+}
+
+async fn current_connection_id(state: &AppState) -> Result<String, String> {
+    let guard = lock_live(state).await?;
+    match &*guard {
+        SessionSlot::Live(live) => Ok(live.connection_id.clone()),
+        SessionSlot::Empty | SessionSlot::Reconnecting { .. } => {
+            Err("当前没有打开的连接".into())
+        }
+    }
+}
+
+fn emit_restored(app: &AppHandle, connection_id: &str) {
+    let _ = app.emit(
+        SESSION_RESTORED_EVENT,
+        SessionRestoredEvent {
+            connection_id: connection_id.to_string(),
+        },
+    );
+}
+
+fn emit_lost(app: &AppHandle, connection_id: &str, message: String) {
+    let _ = app.emit(
+        SESSION_LOST_EVENT,
+        SessionLostEvent {
+            connection_id: connection_id.to_string(),
+            message,
+        },
+    );
+}
+
+async fn open_saved_session(state: &AppState, connection_id: &str) -> Result<LiveSession, String> {
+    let records = load_connections(&state.store_path)?;
+    let record = records
+        .into_iter()
+        .find(|item| item.id == connection_id)
+        .ok_or_else(|| "连接不存在".to_string())?;
+    let password = state.secrets.get_password(&record.id)?;
+    let session = Session::connect(&record, &password).await?;
+    Ok(LiveSession {
+        connection_id: record.id,
+        session,
+    })
+}
+
+async fn finish_reconnect(
+    state: &AppState,
+    epoch: u64,
+    connection_id: &str,
+    opened: Result<LiveSession, String>,
+) -> Result<(), String> {
+    let mut guard = state.live.lock().await;
+    let still_reconnecting = matches!(
+        &*guard,
+        SessionSlot::Reconnecting { connection_id: current } if current == connection_id
+    );
+    if current_epoch(state) != epoch || !still_reconnecting {
+        drop(guard);
+        if let Ok(live) = opened {
+            let _ = live.session.disconnect().await;
+        }
+        state.session_changed.notify_waiters();
+        return Err("当前没有打开的连接".into());
+    }
+
+    match opened {
+        Ok(live) => {
+            *guard = SessionSlot::Live(live);
+            drop(guard);
+            state.session_changed.notify_waiters();
+            emit_restored(&state.app, connection_id);
+            Ok(())
+        }
+        Err(err) => {
+            *guard = SessionSlot::Empty;
+            drop(guard);
+            bump_epoch(state);
+            emit_lost(&state.app, connection_id, err.clone());
+            Err(err)
+        }
+    }
+}
+
+async fn reconnect_once(state: &AppState, epoch: u64, connection_id: &str) -> Result<(), String> {
+    if current_epoch(state) != epoch {
+        return Err("当前没有打开的连接".into());
+    }
+    let opened = open_saved_session(state, connection_id).await;
+    finish_reconnect(state, epoch, connection_id, opened).await
+}
+
+async fn recover_lost_session(
+    state: &AppState,
+    connection_id: String,
+    original: String,
+) -> String {
+    let epoch = current_epoch(state);
+    {
+        let mut guard = state.live.lock().await;
+        match &*guard {
+            SessionSlot::Reconnecting {
+                connection_id: current,
+            } if current == &connection_id => {}
+            SessionSlot::Live(live) if live.connection_id == connection_id => {
+                *guard = SessionSlot::Reconnecting {
+                    connection_id: connection_id.clone(),
+                };
+            }
+            _ => return original,
+        }
+    }
+    state.session_changed.notify_waiters();
+    match reconnect_once(state, epoch, &connection_id).await {
+        Ok(()) => RESTORED_RETRY_MESSAGE.into(),
+        Err(_) => original,
+    }
+}
+
+fn spawn_heartbeat(app: AppHandle, connection_id: String, epoch: u64) {
+    tauri::async_runtime::spawn(async move {
+        let interval = heartbeat_interval();
+        loop {
+            tokio::time::sleep(interval).await;
+            let state = app.state::<AppState>();
+            if current_epoch(&state) != epoch {
+                break;
+            }
+
+            let ping_result = {
+                let mut guard = match state.live.try_lock() {
+                    Ok(guard) => guard,
+                    Err(_) => continue,
+                };
+                match &mut *guard {
+                    SessionSlot::Live(live)
+                        if live.connection_id == connection_id && current_epoch(&state) == epoch =>
+                    {
+                        live.session.ping().await
+                    }
+                    SessionSlot::Live(_) | SessionSlot::Empty => break,
+                    SessionSlot::Reconnecting { .. } => continue,
+                }
+            };
+
+            if ping_result.is_ok() {
+                continue;
+            }
+            if current_epoch(&state) != epoch {
+                break;
+            }
+
+            {
+                let mut guard = state.live.lock().await;
+                match &*guard {
+                    SessionSlot::Live(live)
+                        if live.connection_id == connection_id && current_epoch(&state) == epoch =>
+                    {
+                        *guard = SessionSlot::Reconnecting {
+                            connection_id: connection_id.clone(),
+                        };
+                    }
+                    SessionSlot::Reconnecting { connection_id: current }
+                        if current == &connection_id => {}
+                    _ => break,
+                }
+            }
+            state.session_changed.notify_waiters();
+
+            if reconnect_once(&state, epoch, &connection_id).await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -115,9 +347,11 @@ pub fn save_connection(
 pub async fn delete_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let should_disconnect = {
         let guard = state.live.lock().await;
-        guard
-            .as_ref()
-            .is_some_and(|live| live.connection_id == id)
+        match &*guard {
+            SessionSlot::Live(live) => live.connection_id == id,
+            SessionSlot::Reconnecting { connection_id } => connection_id == &id,
+            SessionSlot::Empty => false,
+        }
     };
     if should_disconnect {
         disconnect_live(&state).await?;
@@ -150,7 +384,11 @@ pub async fn test_connection(
 }
 
 #[tauri::command]
-pub async fn connect(state: State<'_, AppState>, id: String) -> Result<ConnectionRecord, String> {
+pub async fn connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ConnectionRecord, String> {
     disconnect_live(&state).await?;
     let records = load_connections(&state.store_path)?;
     let record = records
@@ -159,11 +397,16 @@ pub async fn connect(state: State<'_, AppState>, id: String) -> Result<Connectio
         .ok_or_else(|| "连接不存在".to_string())?;
     let password = state.secrets.get_password(&record.id)?;
     let session = Session::connect(&record, &password).await?;
-    let mut guard = state.live.lock().await;
-    *guard = Some(LiveSession {
-        connection_id: record.id.clone(),
-        session,
-    });
+    let epoch = current_epoch(&state);
+    {
+        let mut guard = state.live.lock().await;
+        *guard = SessionSlot::Live(LiveSession {
+            connection_id: record.id.clone(),
+            session,
+        });
+    }
+    state.session_changed.notify_waiters();
+    spawn_heartbeat(app, record.id.clone(), epoch);
     Ok(record)
 }
 
@@ -172,15 +415,32 @@ pub async fn disconnect(state: State<'_, AppState>) -> Result<(), String> {
     disconnect_live(&state).await
 }
 
-
 async fn fetch_and_store_schema(state: &AppState) -> Result<Vec<SchemaDatabase>, String> {
-    let (connection_id, databases) = {
-        let mut guard = state.live.lock().await;
-        let live = guard
-            .as_mut()
-            .ok_or_else(|| "当前没有打开的连接".to_string())?;
-        let databases = live.session.list_schema().await?;
-        (live.connection_id.clone(), databases)
+    let connection_id;
+    let databases = {
+        let mut guard = lock_live(state).await?;
+        let live = match &mut *guard {
+            SessionSlot::Live(live) => live,
+            SessionSlot::Empty | SessionSlot::Reconnecting { .. } => {
+                return Err("当前没有打开的连接".into());
+            }
+        };
+        connection_id = live.connection_id.clone();
+        match live.session.list_schema().await {
+            Ok(databases) => databases,
+            Err(err) => {
+                if mysql::is_connection_lost(&err) {
+                    *guard = SessionSlot::Reconnecting {
+                        connection_id: connection_id.clone(),
+                    };
+                    drop(guard);
+                    state.session_changed.notify_waiters();
+                    let message = recover_lost_session(state, connection_id, err).await;
+                    return Err(message);
+                }
+                return Err(err);
+            }
+        }
     };
     save_schema_cache(&state.cache_dir, &connection_id, &databases)?;
     Ok(databases)
@@ -189,13 +449,7 @@ async fn fetch_and_store_schema(state: &AppState) -> Result<Vec<SchemaDatabase>,
 /// 列出当前数据库模式：优先读本地缓存，未命中再全量拉取。
 #[tauri::command]
 pub async fn list_schema(state: State<'_, AppState>) -> Result<Vec<SchemaDatabase>, String> {
-    let connection_id = {
-        let guard = state.live.lock().await;
-        guard
-            .as_ref()
-            .map(|live| live.connection_id.clone())
-            .ok_or_else(|| "当前没有打开的连接".to_string())?
-    };
+    let connection_id = current_connection_id(&state).await?;
 
     if let Some(databases) = load_schema_cache(&state.cache_dir, &connection_id)? {
         return Ok(databases);
@@ -208,4 +462,62 @@ pub async fn list_schema(state: State<'_, AppState>) -> Result<Vec<SchemaDatabas
 #[tauri::command]
 pub async fn refresh_schema(state: State<'_, AppState>) -> Result<Vec<SchemaDatabase>, String> {
     fetch_and_store_schema(&state).await
+}
+
+/// 在当前会话执行一条 SQL。
+#[tauri::command]
+pub async fn execute_sql(
+    state: State<'_, AppState>,
+    sql: String,
+) -> Result<Vec<SqlStatementResult>, String> {
+    if sql.trim().is_empty() {
+        return Err("SQL 不能为空".into());
+    }
+    let connection_id;
+    let result = {
+        let mut guard = lock_live(&state).await?;
+        let live = match &mut *guard {
+            SessionSlot::Live(live) => live,
+            SessionSlot::Empty | SessionSlot::Reconnecting { .. } => {
+                return Err("当前没有打开的连接".into());
+            }
+        };
+        connection_id = live.connection_id.clone();
+        match live.session.execute_sql(&sql).await {
+            Ok(results) => Ok(results),
+            Err(err) => {
+                if mysql::is_connection_lost(&err) {
+                    *guard = SessionSlot::Reconnecting {
+                        connection_id: connection_id.clone(),
+                    };
+                }
+                Err(err)
+            }
+        }
+    };
+    match result {
+        Ok(results) => Ok(results),
+        Err(err) => {
+            if mysql::is_connection_lost(&err) {
+                state.session_changed.notify_waiters();
+                let message = recover_lost_session(&state, connection_id, err).await;
+                Err(message)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_heartbeat_interval_is_thirty_seconds() {
+        if std::env::var("DBVIEW_HEARTBEAT_SECS").is_ok() {
+            return;
+        }
+        assert_eq!(heartbeat_interval(), Duration::from_secs(30));
+    }
 }

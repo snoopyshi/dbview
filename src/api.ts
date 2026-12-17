@@ -1,8 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Connection,
   ConnectionDraft,
   SchemaDatabase,
+  SessionLostEvent,
+  SessionRestoredEvent,
+  SqlStatementResult,
 } from "./types";
 
 const DESKTOP_ONLY = "请在 DBView 桌面窗口中使用连接功能";
@@ -73,4 +77,27 @@ export function listSchema() {
 
 export function refreshSchema() {
   return call<SchemaDatabase[]>("refresh_schema");
+}
+
+export function executeSql(sql: string) {
+  return call<SqlStatementResult[]>("execute_sql", { sql });
+}
+
+export async function listenSessionEvents(handlers: {
+  onRestored: (event: SessionRestoredEvent) => void;
+  onLost: (event: SessionLostEvent) => void;
+}): Promise<UnlistenFn> {
+  if (!isTauri()) {
+    return () => undefined;
+  }
+  const unlistenRestored = await listen<SessionRestoredEvent>("session-restored", (event) => {
+    handlers.onRestored(event.payload);
+  });
+  const unlistenLost = await listen<SessionLostEvent>("session-lost", (event) => {
+    handlers.onLost(event.payload);
+  });
+  return () => {
+    unlistenRestored();
+    unlistenLost();
+  };
 }

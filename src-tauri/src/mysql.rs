@@ -1,9 +1,15 @@
 use crate::models::{
-    ConnectionRecord, SchemaColumn, SchemaDatabase, SchemaTable, TestConnectionInput,
+    ConnectionRecord, SchemaColumn, SchemaDatabase, SchemaTable, SqlStatementResult,
+    TestConnectionInput,
 };
+use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
-use mysql_async::{Conn, Opts, OptsBuilder, SslOpts};
+use mysql_async::{Column, Conn, Opts, OptsBuilder, Row, SslOpts, Value};
 use std::collections::BTreeMap;
+use std::time::Instant;
+
+const MAX_RESULT_ROWS: usize = 1000;
+const MAX_BINARY_HEX_CHARS: usize = 32;
 
 //链接会话
 pub struct Session {
@@ -88,6 +94,14 @@ impl Session {
         self.conn.disconnect().await.map_err(format_mysql_error)
     }
 
+    pub async fn ping(&mut self) -> Result<(), String> {
+        // 目标库前如果有代理，COM_PING 可能被代理本地应答，后端会话仍会空闲超时。
+        self.conn
+            .query_drop("SELECT 1")
+            .await
+            .map_err(format_mysql_error)
+    }
+
     pub async fn list_schema(&mut self) -> Result<Vec<SchemaDatabase>, String> {
         let db_names: Vec<String> = self
             .conn
@@ -149,6 +163,236 @@ impl Session {
             })
             .collect())
     }
+
+    pub async fn execute_sql(&mut self, sql: &str) -> Result<Vec<SqlStatementResult>, String> {
+        let sql = sql.trim();
+        if sql.is_empty() {
+            return Err("SQL 不能为空".into());
+        }
+
+        let started = Instant::now();
+        let mut result = self
+            .conn
+            .query_iter(sql)
+            .await
+            .map_err(format_mysql_error)?;
+        let mut outputs = Vec::new();
+
+        loop {
+            if result.columns_ref().is_empty() {
+                outputs.push(SqlStatementResult::Exec {
+                    affected_rows: result.affected_rows(),
+                    message: result.info().into_owned(),
+                    duration_ms: elapsed_ms(started),
+                });
+                result.next().await.map_err(format_mysql_error)?;
+            } else {
+                let columns_meta = result.columns_ref();
+                let binary_flags: Vec<bool> = columns_meta.iter().map(is_binary_column).collect();
+                let columns: Vec<String> = columns_meta
+                    .iter()
+                    .map(|column| column.name_str().into_owned())
+                    .collect();
+                let mut rows = Vec::new();
+                let mut truncated = false;
+                while let Some(row) = result.next().await.map_err(format_mysql_error)? {
+                    if rows.len() >= MAX_RESULT_ROWS {
+                        truncated = true;
+                        continue;
+                    }
+                    rows.push(format_row(&row, &binary_flags));
+                }
+                let row_count = rows.len();
+                outputs.push(SqlStatementResult::Rows {
+                    columns,
+                    rows,
+                    truncated,
+                    row_count,
+                    duration_ms: elapsed_ms(started),
+                });
+            }
+
+            if result.is_empty() {
+                break;
+            }
+        }
+
+        if outputs.is_empty() {
+            outputs.push(SqlStatementResult::Exec {
+                affected_rows: result.affected_rows(),
+                message: result.info().into_owned(),
+                duration_ms: elapsed_ms(started),
+            });
+        }
+
+        result.drop_result().await.map_err(format_mysql_error)?;
+        Ok(outputs)
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
+fn is_binary_column(column: &Column) -> bool {
+    match column.column_type() {
+        ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY => true,
+        ColumnType::MYSQL_TYPE_TINY_BLOB
+        | ColumnType::MYSQL_TYPE_BLOB
+        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+        | ColumnType::MYSQL_TYPE_LONG_BLOB
+        | ColumnType::MYSQL_TYPE_STRING
+        | ColumnType::MYSQL_TYPE_VAR_STRING
+        | ColumnType::MYSQL_TYPE_VARCHAR => column.flags().contains(ColumnFlags::BINARY_FLAG),
+        _ => false,
+    }
+}
+
+fn format_row(row: &Row, binary_flags: &[bool]) -> Vec<String> {
+    (0..row.len())
+        .map(|index| {
+            let binary = binary_flags.get(index).copied().unwrap_or(false);
+            match row.as_ref(index) {
+                Some(value) => format_value(value, binary),
+                None => "NULL".into(),
+            }
+        })
+        .collect()
+}
+
+pub fn format_value(value: &Value, binary: bool) -> String {
+    match value {
+        Value::NULL => "NULL".into(),
+        Value::Bytes(bytes) => format_bytes(bytes, binary),
+        Value::Int(value) => value.to_string(),
+        Value::UInt(value) => value.to_string(),
+        Value::Float(value) => value.to_string(),
+        Value::Double(value) => value.to_string(),
+        Value::Date(year, month, day, hour, minute, second, micros) => {
+            format_date(*year, *month, *day, *hour, *minute, *second, *micros)
+        }
+        Value::Time(negative, days, hours, minutes, seconds, micros) => {
+            format_time(*negative, *days, *hours, *minutes, *seconds, *micros)
+        }
+    }
+}
+
+fn format_bytes(bytes: &[u8], binary: bool) -> String {
+    if binary {
+        return hex_summary(bytes);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => hex_summary(bytes),
+    }
+}
+
+fn hex_summary(bytes: &[u8]) -> String {
+    let max_bytes = MAX_BINARY_HEX_CHARS / 2;
+    let take = bytes.len().min(max_bytes);
+    let mut out = String::from("0x");
+    for byte in &bytes[..take] {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    if bytes.len() > take {
+        out.push('…');
+    }
+    out
+}
+
+fn format_date(
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    micros: u32,
+) -> String {
+    if hour == 0 && minute == 0 && second == 0 && micros == 0 {
+        return format!("{year:04}-{month:02}-{day:02}");
+    }
+    let mut out = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
+    if micros > 0 {
+        out.push_str(&format!(".{micros:06}"));
+    }
+    out
+}
+
+fn format_time(
+    negative: bool,
+    days: u32,
+    hours: u8,
+    minutes: u8,
+    seconds: u8,
+    micros: u32,
+) -> String {
+    let total_hours = days * 24 + u32::from(hours);
+    let sign = if negative { "-" } else { "" };
+    let mut out = format!("{sign}{total_hours:02}:{minutes:02}:{seconds:02}");
+    if micros > 0 {
+        out.push_str(&format!(".{micros:06}"));
+    }
+    out
+}
+
+pub fn is_connection_lost(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("gone away")
+        || lower.contains("lost connection")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || message.starts_with("2006:")
+        || message.starts_with("2013:")
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use mysql_async::Value;
+
+    #[test]
+    fn null_becomes_null_text() {
+        assert_eq!(format_value(&Value::NULL, false), "NULL");
+    }
+
+    #[test]
+    fn utf8_bytes_become_text() {
+        assert_eq!(
+            format_value(&Value::Bytes(b"a@example.com".to_vec()), false),
+            "a@example.com"
+        );
+    }
+
+    #[test]
+    fn binary_bytes_become_hex_summary() {
+        assert_eq!(
+            format_value(&Value::Bytes(vec![0x00, 0xff, 0x10]), true),
+            "0x00ff10"
+        );
+        let long = vec![0xab; 20];
+        let formatted = format_value(&Value::Bytes(long), true);
+        assert_eq!(formatted, format!("0x{}…", "ab".repeat(16)));
+        assert_eq!(formatted.chars().filter(|ch| *ch != '…').count(), 2 + 32);
+    }
+
+    #[test]
+    fn numbers_and_dates_become_strings() {
+        assert_eq!(format_value(&Value::Int(-3), false), "-3");
+        assert_eq!(format_value(&Value::UInt(42), false), "42");
+        assert_eq!(
+            format_value(&Value::Date(2026, 3, 12, 9, 14, 22, 0), false),
+            "2026-03-12 09:14:22"
+        );
+        assert_eq!(
+            format_value(&Value::Time(false, 0, 1, 2, 3, 0), false),
+            "01:02:03"
+        );
+        assert_eq!(
+            format_value(&Value::Time(true, 1, 2, 3, 4, 0), false),
+            "-26:03:04"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +427,50 @@ mod live_tests {
         assert_eq!(users.kind, "TABLE");
         assert!(users.columns.iter().any(|col| col.name == "id" && col.primary_key));
         assert!(app.tables.iter().any(|table| table.name == "active_users" && table.kind == "VIEW"));
+        session.disconnect().await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn live_execute_select_and_syntax_error() {
+        if std::env::var("DBVIEW_LIVE_MYSQL").ok().as_deref() != Some("1") {
+            return;
+        }
+        let record = ConnectionRecord {
+            id: "live".into(),
+            name: "live".into(),
+            host: "127.0.0.1".into(),
+            port: 3307,
+            database: "app".into(),
+            username: "app".into(),
+            ssl: false,
+        };
+        let mut session = Session::connect(&record, "password")
+            .await
+            .expect("connect");
+        let rows = session
+            .execute_sql("SELECT 1 AS n, NULL AS empty")
+            .await
+            .expect("select");
+        match &rows[0] {
+            crate::models::SqlStatementResult::Rows {
+                columns,
+                rows,
+                truncated,
+                row_count,
+                ..
+            } => {
+                assert_eq!(columns, &vec!["n".to_string(), "empty".to_string()]);
+                assert_eq!(rows, &vec![vec!["1".to_string(), "NULL".to_string()]]);
+                assert!(!*truncated);
+                assert_eq!(*row_count, 1);
+            }
+            other => panic!("expected rows, got {other:?}"),
+        }
+        let err = session
+            .execute_sql("SELEC 1")
+            .await
+            .expect_err("syntax error");
+        assert!(err.contains("1064") || err.to_lowercase().contains("syntax"), "{err}");
         session.disconnect().await.expect("disconnect");
     }
 

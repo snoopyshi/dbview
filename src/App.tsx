@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   connect,
   deleteConnection,
   disconnect,
+  executeSql,
   listConnections,
+  listenSessionEvents,
   listSchema,
   refreshSchema,
   saveConnection,
@@ -15,8 +17,35 @@ import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SqlConsole } from "./components/SqlConsole";
 import { DEFAULT_SQL } from "./mock/data";
-import type { Connection, ConnectionDraft, SchemaDatabase } from "./types";
+import { splitSql } from "./sql/splitSql";
+import type { Connection, ConnectionDraft, ResultTab, SchemaDatabase } from "./types";
 import "./styles/workspace.css";
+
+function parseMysqlError(text: string): { code: number; message: string } {
+  const match = text.match(/^(\d+):\s*([\s\S]*)$/);
+  if (match) {
+    return { code: Number(match[1]), message: match[2] };
+  }
+  return { code: 0, message: text };
+}
+
+function sessionRestored(message: string) {
+  return message.includes("连接已恢复，请重新执行");
+}
+
+function sessionLost(message: string) {
+  if (sessionRestored(message)) {
+    return false;
+  }
+  const lower = message.toLowerCase();
+  return (
+    message.includes("当前没有打开的连接") ||
+    lower.includes("gone away") ||
+    lower.includes("lost connection") ||
+    message.startsWith("2006:") ||
+    message.startsWith("2013:")
+  );
+}
 
 export default function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -33,6 +62,9 @@ export default function App() {
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
+  const [executing, setExecuting] = useState(false);
+  const activeConnectionIdRef = useRef<string | null>(null);
+  activeConnectionIdRef.current = activeConnectionId;
 
   const activeConnection = useMemo(
     () => connections.find((c) => c.id === activeConnectionId) ?? null,
@@ -57,6 +89,37 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenSessionEvents({
+      onRestored: (event) => {
+        if (event.connectionId === activeConnectionIdRef.current) {
+          setBanner(null);
+        }
+      },
+      onLost: (event) => {
+        if (event.connectionId !== activeConnectionIdRef.current) {
+          return;
+        }
+        clearSessionUi();
+        setBanner("连接已断开，请重新打开连接");
+      },
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  function clearSessionUi() {
+    setActiveConnectionId(null);
+    setSelectedColumn(null);
+    setSchema(null);
+    setSchemaError(null);
+    setResultView({ kind: "empty" });
+  }
+
   async function openConnection(id: string) {
     setBusy(true);
     setBanner(null);
@@ -74,9 +137,7 @@ export default function App() {
         setSchemaError(error instanceof Error ? error.message : String(error));
       }
     } catch (error) {
-      setActiveConnectionId(null);
-      setSchema(null);
-      setResultView({ kind: "empty" });
+      clearSessionUi();
       setBanner(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -90,17 +151,13 @@ export default function App() {
     } catch (error) {
       setBanner(error instanceof Error ? error.message : String(error));
     } finally {
-      setActiveConnectionId(null);
-      setSelectedColumn(null);
-      setSchema(null);
-      setSchemaError(null);
-      setResultView({ kind: "empty" });
+      clearSessionUi();
       setBusy(false);
     }
   }
 
   async function onSelectConnection(id: string) {
-    if (busy) return;
+    if (busy || executing) return;
     if (id === activeConnectionId) {
       await closeConnection();
       return;
@@ -108,15 +165,67 @@ export default function App() {
     await openConnection(id);
   }
 
-  function runSql() {
-    if (!connected) return;
-    setResultView({
-      kind: "error",
-      statementIndex: 1,
-      code: 0,
-      message: "SQL 执行尚未接入",
-      durationMs: 0,
-    });
+  async function runSql(sqlText: string) {
+    if (!connected || executing) return;
+    const statements = splitSql(sqlText);
+    if (statements.length === 0) {
+      setResultView({
+        kind: "batch",
+        items: [
+          {
+            kind: "error",
+            statementIndex: 1,
+            code: 0,
+            message: "没有可执行的语句",
+            durationMs: 0,
+          },
+        ],
+        activeIndex: 0,
+      });
+      return;
+    }
+
+    setExecuting(true);
+    const items: ResultTab[] = [];
+    try {
+      for (let index = 0; index < statements.length; index += 1) {
+        const started = performance.now();
+        try {
+          const results = await executeSql(statements[index]);
+          items.push(...results);
+        } catch (error) {
+          const raw = error instanceof Error ? error.message : String(error);
+          const parsed = parseMysqlError(raw);
+          items.push({
+            kind: "error",
+            statementIndex: index + 1,
+            code: parsed.code,
+            message: parsed.message,
+            durationMs: Math.round(performance.now() - started),
+          });
+          setResultView({
+            kind: "batch",
+            items: [...items],
+            activeIndex: items.length - 1,
+          });
+          if (sessionLost(raw)) {
+            setActiveConnectionId(null);
+            setSelectedColumn(null);
+            setSchema(null);
+            setSchemaError(null);
+            setBanner("连接已断开，请重新打开连接");
+          }
+          return;
+        }
+      }
+      setResultView({
+        kind: "batch",
+        items,
+        activeIndex: Math.max(0, items.length - 1),
+      });
+    } finally {
+      setExecuting(false);
+    }
   }
 
   async function handleSaveConnection(draft: ConnectionDraft) {
@@ -149,10 +258,7 @@ export default function App() {
     try {
       await deleteConnection(id);
       if (activeConnectionId === id) {
-        setActiveConnectionId(null);
-        setSchema(null);
-        setSchemaError(null);
-        setResultView({ kind: "empty" });
+        clearSessionUi();
       }
     } catch (error) {
       setBanner(error instanceof Error ? error.message : String(error));
@@ -160,10 +266,7 @@ export default function App() {
     try {
       const next = await refreshConnections();
       if (activeConnectionId === id && !next.some((connection) => connection.id === id)) {
-        setActiveConnectionId(null);
-        setSchema(null);
-        setSchemaError(null);
-        setResultView({ kind: "empty" });
+        clearSessionUi();
       }
     } catch (error) {
       setBanner(error instanceof Error ? error.message : String(error));
@@ -193,11 +296,19 @@ export default function App() {
           <SqlConsole
             sql={sql}
             connected={connected}
+            executing={executing}
             sessionLabel={sessionLabel}
             onSqlChange={setSql}
-            onExecute={runSql}
+            onExecute={(sqlText) => void runSql(sqlText)}
           />
-          <ResultsPanel view={resultView} />
+          <ResultsPanel
+            view={resultView}
+            onSelectTab={(index) => {
+              setResultView((current) =>
+                current.kind === "batch" ? { ...current, activeIndex: index } : current,
+              );
+            }}
+          />
         </div>
       </div>
 

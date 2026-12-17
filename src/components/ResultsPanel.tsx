@@ -1,22 +1,45 @@
-import type { QueryResult } from "../types";
+import type { ResultTab } from "../types";
 
 export type ResultView =
   | { kind: "idle" }
   | { kind: "empty" }
-  | { kind: "table"; result: QueryResult }
-  | { kind: "error"; statementIndex: number; code: number; message: string; durationMs: number };
+  | { kind: "batch"; items: ResultTab[]; activeIndex: number };
 
 type ResultsPanelProps = {
   view: ResultView;
+  onSelectTab?: (index: number) => void;
 };
 
-export function ResultsPanel({ view }: ResultsPanelProps) {
+function tabLabel(item: ResultTab, index: number) {
+  if (item.kind === "error") return `错误 ${item.statementIndex}`;
+  return `结果 ${index + 1}`;
+}
+
+export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
+  const active =
+    view.kind === "batch" ? view.items[view.activeIndex] ?? view.items[0] : null;
+
   return (
     <section className="results-pane">
       <div className="tabs">
-        <button type="button" className="tab active">
-          {view.kind === "table" ? "结果 1" : "结果"}
-        </button>
+        {view.kind === "batch" ? (
+          view.items.map((item, index) => (
+            <button
+              key={`${item.kind}-${index}`}
+              type="button"
+              className={`tab${index === view.activeIndex ? " active" : ""}${
+                item.kind === "error" ? " error" : ""
+              }`}
+              onClick={() => onSelectTab?.(index)}
+            >
+              {tabLabel(item, index)}
+            </button>
+          ))
+        ) : (
+          <button type="button" className="tab active">
+            结果
+          </button>
+        )}
       </div>
 
       <div className="results-body">
@@ -27,20 +50,28 @@ export function ResultsPanel({ view }: ResultsPanelProps) {
           </div>
         ) : null}
 
-        {view.kind === "table" ? (
+        {active?.kind === "rows" ? (
           <table className="data-table">
             <thead>
               <tr>
-                {view.result.columns.map((col) => (
+                {active.columns.map((col) => (
                   <th key={col}>{col}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {view.result.rows.map((row, i) => (
-                <tr key={`${row[0]}-${i}`}>
+              {active.rows.map((row, i) => (
+                <tr key={`${row[0] ?? ""}-${i}`}>
                   {row.map((cell, j) => (
-                    <td key={`${i}-${j}`}>{cell}</td>
+                    <td
+                      key={`${i}-${j}`}
+                      title="单击复制"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(cell);
+                      }}
+                    >
+                      {cell}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -48,28 +79,42 @@ export function ResultsPanel({ view }: ResultsPanelProps) {
           </table>
         ) : null}
 
-        {view.kind === "error" ? (
+        {active?.kind === "exec" ? (
+          <div className="exec-panel">
+            <h3>执行成功</h3>
+            <div className="exec-affected">影响行数 {active.affectedRows}</div>
+            {active.message ? <div className="exec-msg">{active.message}</div> : null}
+          </div>
+        ) : null}
+
+        {active?.kind === "error" ? (
           <div className="error-panel">
-            <h3>语句 {view.statementIndex} 执行失败</h3>
-            <div className="error-code">错误码 {view.code}</div>
-            <div className="error-msg">{view.message}</div>
+            <h3>语句 {active.statementIndex} 执行失败</h3>
+            <div className="error-code">错误码 {active.code}</div>
+            <div className="error-msg">{active.message}</div>
           </div>
         ) : null}
       </div>
 
       <div className="status-bar">
-        {view.kind === "table" ? (
+        {active?.kind === "rows" ? (
           <>
             <span className="warn">
-              {view.result.rowCount} 行{view.result.truncated ? " · 已截断" : ""}
+              {active.rowCount} 行{active.truncated ? " · 已截断" : ""}
             </span>
-            <span>{view.result.durationMs} ms</span>
+            <span>{active.durationMs} ms</span>
           </>
         ) : null}
-        {view.kind === "error" ? (
+        {active?.kind === "exec" ? (
           <>
-            <span>错误 · 语句 {view.statementIndex}</span>
-            <span>{view.durationMs} ms</span>
+            <span>影响 {active.affectedRows} 行</span>
+            <span>{active.durationMs} ms</span>
+          </>
+        ) : null}
+        {active?.kind === "error" ? (
+          <>
+            <span>错误 · 语句 {active.statementIndex}</span>
+            <span>{active.durationMs} ms</span>
           </>
         ) : null}
         {view.kind === "idle" || view.kind === "empty" ? (
