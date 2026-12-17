@@ -1,4 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Compartment, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { mysqlSqlSetup, mysqlSqlTheme } from "../editor/mysqlSql";
+import { hasTextSelection, sqlToRun } from "../editor/sqlToRun";
 
 type SqlConsoleProps = {
   sql: string;
@@ -21,28 +25,87 @@ export function SqlConsole({
   onExecute,
   onCancelConnecting,
 }: SqlConsoleProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const selectionRef = useRef({ start: 0, end: 0 });
-  const [hasSelection, setHasSelection] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const themeCompartmentRef = useRef(new Compartment());
+  const onSqlChangeRef = useRef(onSqlChange);
+  const sqlRef = useRef(sql);
+  const connectedRef = useRef(connected);
+  onSqlChangeRef.current = onSqlChange;
+  sqlRef.current = sql;
+  connectedRef.current = connected;
 
-  function captureSelection() {
-    const el = textareaRef.current;
-    if (!el) return;
-    selectionRef.current = { start: el.selectionStart, end: el.selectionEnd };
-    setHasSelection(el.selectionStart !== el.selectionEnd);
-  }
+  const [selection, setSelection] = useState({ from: 0, to: 0 });
 
-  function sqlToRun() {
-    const { start, end } = selectionRef.current;
-    if (start !== end) {
-      const from = Math.min(start, end);
-      const to = Math.max(start, end);
-      return sql.slice(from, to);
+  useEffect(() => {
+    const parent = hostRef.current;
+    if (!parent) return;
+
+    let alive = true;
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: sqlRef.current,
+        extensions: [
+          mysqlSqlSetup(),
+          themeCompartmentRef.current.of(mysqlSqlTheme(connectedRef.current)),
+          EditorView.updateListener.of((update) => {
+            if (!alive) return;
+            if (update.docChanged) {
+              onSqlChangeRef.current(update.state.doc.toString());
+            }
+            if (update.docChanged || update.selectionSet) {
+              const range = update.state.selection.main;
+              setSelection((current) =>
+                current.from === range.from && current.to === range.to
+                  ? current
+                  : { from: range.from, to: range.to },
+              );
+            }
+          }),
+        ],
+      }),
+    });
+    viewRef.current = view;
+
+    return () => {
+      alive = false;
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(mysqlSqlTheme(connected)),
+    });
+  }, [connected]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current === sql) return;
+    view.dispatch({
+      changes: { from: 0, to: current.length, insert: sql },
+    });
+  }, [sql]);
+
+  const textToRun = sqlToRun(sql, selection.from, selection.to);
+  const runnable = textToRun.trim().length > 0;
+  const showSelectionHint = hasTextSelection(selection.from, selection.to);
+
+  function execute() {
+    const view = viewRef.current;
+    if (!view) {
+      onExecute(textToRun);
+      return;
     }
-    return sql;
+    const range = view.state.selection.main;
+    onExecute(sqlToRun(view.state.doc.toString(), range.from, range.to));
   }
-
-  const runnable = sqlToRun().trim().length > 0;
 
   return (
     <section className="sql-pane">
@@ -51,7 +114,11 @@ export function SqlConsole({
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => onExecute(sqlToRun())}
+            onMouseDown={(event) => {
+              // Keep focus in the editor so the selection is still available on click.
+              event.preventDefault();
+            }}
+            onClick={execute}
             disabled={!connected || executing || !runnable}
           >
             执行
@@ -76,24 +143,9 @@ export function SqlConsole({
             </button>
           ) : null}
         </div>
-        <span className="hint">{hasSelection ? "将执行选区" : "有选区执行选区 · 否则全文"}</span>
+        <span className="hint">{showSelectionHint ? "将执行选区" : "有选区执行选区 · 否则全文"}</span>
       </div>
-      <textarea
-        ref={textareaRef}
-        className={`sql-editor${connected ? "" : " placeholder-mode"}`}
-        value={sql}
-        onChange={(e) => {
-          onSqlChange(e.target.value);
-          selectionRef.current = { start: 0, end: 0 };
-          setHasSelection(false);
-        }}
-        onSelect={captureSelection}
-        onKeyUp={captureSelection}
-        onMouseUp={captureSelection}
-        onBlur={captureSelection}
-        spellCheck={false}
-        placeholder="-- 打开连接后在此编写 SQL"
-      />
+      <div ref={hostRef} className={`sql-editor${connected ? "" : " placeholder-mode"}`} />
     </section>
   );
 }

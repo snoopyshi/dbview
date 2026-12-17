@@ -452,20 +452,18 @@ button {
 
 .sql-editor {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   margin: 12px;
   border-radius: 12px;
   border: 1px solid #1e293b;
   background: var(--editor);
   color: #e2e8f0;
-  padding: 16px 18px;
-  font-family: var(--mono);
-  font-size: 13px;
-  line-height: 1.7;
-  resize: none;
   outline: none;
 }
 
-.sql-editor:focus {
+.sql-editor:focus-within {
   box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.35);
 }
 
@@ -474,6 +472,23 @@ button {
   border-color: #94a3b8;
   background: #f8fafc;
   color: #94a3b8;
+}
+
+.sql-editor .cm-editor {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: transparent;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.sql-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.sql-editor .cm-scroller {
+  overflow: auto;
 }
 
 .results-pane {
