@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Connection, SchemaDatabase } from "../types";
+import { columnObjectKind, tableObjectKind, TreeChevron, TreeIcon } from "./treeIcons";
 
 type SidebarProps = {
   connections: Connection[];
@@ -168,12 +169,16 @@ export function Sidebar({
                   type="button"
                   className="tree-node"
                   style={{ fontWeight: 650 }}
+                  aria-expanded={dbOpen}
                   onClick={() =>
                     setOpenDatabases((prev) => ({ ...prev, [db.name]: !prev[db.name] }))
                   }
                 >
-                  <span>{dbOpen ? "▾" : "▸"}</span>
-                  <span>{db.name}</span>
+                  <TreeChevron open={dbOpen} />
+                  <TreeIcon kind="database" />
+                  <span className="tree-label" title={db.name}>
+                    {db.name}
+                  </span>
                 </button>
                 {dbOpen
                   ? db.tables.map((table) => {
@@ -183,8 +188,8 @@ export function Sidebar({
                         <div key={tableKey}>
                           <button
                             type="button"
-                            className="tree-node"
-                            style={{ paddingLeft: 18 }}
+                            className="tree-node depth-1"
+                            aria-expanded={tableOpen}
                             onClick={() =>
                               setOpenTables((prev) => ({
                                 ...prev,
@@ -192,8 +197,11 @@ export function Sidebar({
                               }))
                             }
                           >
-                            <span>{tableOpen ? "▾" : "▸"}</span>
-                            <span>{table.name}</span>
+                            <TreeChevron open={tableOpen} />
+                            <TreeIcon kind={tableObjectKind(table.kind)} />
+                            <span className="tree-label" title={table.name}>
+                              {table.name}
+                            </span>
                             <span className="tree-meta">{table.kind}</span>
                           </button>
                           {tableOpen
@@ -201,12 +209,13 @@ export function Sidebar({
                                 <button
                                   key={`${tableKey}.${col.name}`}
                                   type="button"
-                                  className={`tree-node${selectedColumn === col.name ? " selected" : ""}`}
-                                  style={{ paddingLeft: 34 }}
+                                  className={`tree-node depth-2${selectedColumn === col.name ? " selected" : ""}`}
                                   onClick={() => onSelectColumn(col.name)}
                                 >
-                                  <span>{col.primaryKey ? "⌘" : "·"}</span>
-                                  <span>{col.name}</span>
+                                  <TreeIcon kind={columnObjectKind(col.primaryKey)} />
+                                  <span className="tree-label" title={col.name}>
+                                    {col.name}
+                                  </span>
                                   <span className="tree-meta">{columnMeta(col)}</span>
                                 </button>
                               ))
