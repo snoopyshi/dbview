@@ -2,7 +2,8 @@
 
 个人用的 MySQL / MariaDB 桌面查询客户端（Tauri 2 + React + TypeScript）。
 
-**v1 已完成。** 功能说明见 [`docs/v1/features.md`](docs/v1/features.md)。
+**v1 / v1.1 已完成。** 说明见 [`docs/v1/features.md`](docs/v1/features.md)、[`docs/v1.1/features.md`](docs/v1.1/features.md)。  
+**v1.2** 范围见 [`docs/v1.2/features.md`](docs/v1.2/features.md)。
 
 ## 开发
 
