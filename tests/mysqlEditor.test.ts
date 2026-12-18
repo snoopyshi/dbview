@@ -51,15 +51,15 @@ describe("mysql SQL editor extensions", () => {
     assert.equal(comments.some((comment) => comment.includes("--note")), false);
   });
 
-  it("does not register keyword or schema completion", () => {
+  it("registers keyword completion via the MySQL sql() language support", () => {
     const state = editorState(true, "SELECT 1");
-    assert.deepEqual(state.languageDataAt("autocomplete", 1), []);
+    assert.ok(state.languageDataAt("autocomplete", 1).length > 0);
 
-    const withCompletion = EditorState.create({
+    const baseline = EditorState.create({
       doc: "SELECT 1",
       extensions: sql({ dialect: MySQL }),
     });
-    assert.ok(withCompletion.languageDataAt("autocomplete", 1).length > 0);
+    assert.ok(baseline.languageDataAt("autocomplete", 1).length > 0);
   });
 
   it("styles keywords differently in the connected and disconnected themes", () => {

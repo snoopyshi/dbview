@@ -13,11 +13,14 @@ import {
 } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectionDialog } from "./components/ConnectionDialog";
+import { ConsoleTabs } from "./components/ConsoleTabs";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SqlConsole } from "./components/SqlConsole";
-import { DEFAULT_SQL } from "./mock/data";
+import { createConsoleTab, type ConsoleTabState } from "./consoleTabs";
+import { schemaToSqlNamespace } from "./editor/schemaCompletion";
+import { findDangerousStatements } from "./sql/dangerousSql";
 import { splitSql } from "./sql/splitSql";
 import type { Connection, ConnectionDraft, ResultTab, SchemaDatabase } from "./types";
 import "./styles/workspace.css";
@@ -48,18 +51,32 @@ function sessionLost(message: string) {
   );
 }
 
+function wrapExplain(sqlText: string): string {
+  const trimmed = sqlText.trim().replace(/;+\s*$/, "");
+  return `EXPLAIN ${trimmed}`;
+}
+
 export default function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [activeConnectionId, setActiveConnectionId] = useState<string | null>(null);
-  const [sql, setSql] = useState(DEFAULT_SQL);
+  const bootTabRef = useRef<ConsoleTabState | null>(null);
+  if (bootTabRef.current === null) {
+    bootTabRef.current = createConsoleTab();
+  }
+  const [tabs, setTabs] = useState<ConsoleTabState[]>([bootTabRef.current]);
+  const [activeTabId, setActiveTabId] = useState(bootTabRef.current.id);
   const [selectedColumn, setSelectedColumn] = useState<string | null>(null);
   const [schema, setSchema] = useState<SchemaDatabase[] | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
-  const [resultView, setResultView] = useState<ResultView>({ kind: "empty" });
   const [dialog, setDialog] = useState<{ mode: "new" } | { mode: "edit"; connection: Connection } | null>(
     null,
   );
   const [pendingDelete, setPendingDelete] = useState<Connection | null>(null);
+  const [pendingDanger, setPendingDanger] = useState<{
+    statements: string[];
+    sqlText: string;
+    tabId: string;
+  } | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [connectingId, setConnectingId] = useState<string | null>(null);
@@ -79,12 +96,24 @@ export default function App() {
     [connections, connectingId],
   );
 
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const connected = activeConnection !== null && connectingId === null;
   const sessionLabel = connectingConnection
     ? `正在连接 ${connectingConnection.name}…`
     : connected
       ? `${activeConnection.name} / ${activeConnection.database || "default"}`
       : "未连接";
+
+  const schemaNamespace = useMemo(() => schemaToSqlNamespace(schema), [schema]);
+  const defaultSchema = activeConnection?.database || undefined;
+
+  function updateTab(tabId: string, patch: Partial<ConsoleTabState>) {
+    setTabs((current) => current.map((tab) => (tab.id === tabId ? { ...tab, ...patch } : tab)));
+  }
+
+  function setTabResult(tabId: string, resultView: ResultView) {
+    updateTab(tabId, { resultView });
+  }
 
   async function refreshConnections() {
     const next = await listConnections();
@@ -127,7 +156,12 @@ export default function App() {
     setSelectedColumn(null);
     setSchema(null);
     setSchemaError(null);
-    setResultView({ kind: "empty" });
+    setTabs((current) =>
+      current.map((tab) => ({
+        ...tab,
+        resultView: { kind: "empty" },
+      })),
+    );
   }
 
   async function openConnection(id: string) {
@@ -145,7 +179,12 @@ export default function App() {
       }
       setActiveConnectionId(record.id);
       setSelectedColumn(null);
-      setResultView({ kind: "idle" });
+      setTabs((current) =>
+        current.map((tab) => ({
+          ...tab,
+          resultView: { kind: "idle" },
+        })),
+      );
       try {
         setSchema(await listSchema());
       } catch (error) {
@@ -206,11 +245,11 @@ export default function App() {
     await openConnection(id);
   }
 
-  async function runSql(sqlText: string) {
+  async function executeBatch(sqlText: string, tabId: string) {
     if (!connected || executing) return;
     const statements = splitSql(sqlText);
     if (statements.length === 0) {
-      setResultView({
+      setTabResult(tabId, {
         kind: "batch",
         items: [
           {
@@ -244,7 +283,7 @@ export default function App() {
             message: parsed.message,
             durationMs: Math.round(performance.now() - started),
           });
-          setResultView({
+          setTabResult(tabId, {
             kind: "batch",
             items: [...items],
             activeIndex: items.length - 1,
@@ -259,7 +298,7 @@ export default function App() {
           return;
         }
       }
-      setResultView({
+      setTabResult(tabId, {
         kind: "batch",
         items,
         activeIndex: Math.max(0, items.length - 1),
@@ -267,6 +306,22 @@ export default function App() {
     } finally {
       setExecuting(false);
     }
+  }
+
+  function requestExecute(sqlText: string) {
+    if (!activeTab || !connected || executing) return;
+    const statements = splitSql(sqlText);
+    const dangerous = findDangerousStatements(statements);
+    if (dangerous.length > 0) {
+      setPendingDanger({ statements: dangerous, sqlText, tabId: activeTab.id });
+      return;
+    }
+    void executeBatch(sqlText, activeTab.id);
+  }
+
+  function requestExplain(sqlText: string) {
+    if (!activeTab || !connected || executing) return;
+    void executeBatch(wrapExplain(sqlText), activeTab.id);
   }
 
   async function handleSaveConnection(draft: ConnectionDraft) {
@@ -314,6 +369,39 @@ export default function App() {
     }
   }
 
+  function handleNewTab() {
+    const tab = createConsoleTab({
+      resultView: connected ? { kind: "idle" } : { kind: "empty" },
+      sql: "",
+    });
+    setTabs((current) => [...current, tab]);
+    setActiveTabId(tab.id);
+  }
+
+  function handleCloseTab(id: string) {
+    setTabs((current) => {
+      if (current.length === 1) {
+        const replacement = createConsoleTab({
+          resultView: connected ? { kind: "idle" } : { kind: "empty" },
+          sql: "",
+        });
+        setActiveTabId(replacement.id);
+        return [replacement];
+      }
+      const index = current.findIndex((tab) => tab.id === id);
+      const next = current.filter((tab) => tab.id !== id);
+      if (activeTabId === id) {
+        const fallback = next[Math.max(0, index - 1)] ?? next[0];
+        setActiveTabId(fallback.id);
+      }
+      return next;
+    });
+  }
+
+  if (!activeTab) {
+    return null;
+  }
+
   return (
     <div className="app-root">
       <div className="shell">
@@ -335,21 +423,38 @@ export default function App() {
         />
         <div className="main">
           {banner ? <ErrorBanner message={banner} /> : null}
+          <ConsoleTabs
+            tabs={tabs}
+            activeId={activeTab.id}
+            onSelect={setActiveTabId}
+            onClose={handleCloseTab}
+            onNew={handleNewTab}
+            onRename={(id, title) => updateTab(id, { title })}
+          />
           <SqlConsole
-            sql={sql}
+            key={activeTab.id}
+            sql={activeTab.sql}
             connected={connected}
             connecting={connectingId !== null}
             executing={executing}
             sessionLabel={sessionLabel}
-            onSqlChange={setSql}
-            onExecute={(sqlText) => void runSql(sqlText)}
+            schemaNamespace={schemaNamespace}
+            defaultSchema={defaultSchema}
+            onSqlChange={(value) => updateTab(activeTab.id, { sql: value })}
+            onExecute={requestExecute}
+            onExplain={requestExplain}
             onCancelConnecting={cancelConnecting}
           />
           <ResultsPanel
-            view={resultView}
+            view={activeTab.resultView}
             onSelectTab={(index) => {
-              setResultView((current) =>
-                current.kind === "batch" ? { ...current, activeIndex: index } : current,
+              const tabId = activeTab.id;
+              setTabs((current) =>
+                current.map((tab) =>
+                  tab.id === tabId && tab.resultView.kind === "batch"
+                    ? { ...tab, resultView: { ...tab.resultView, activeIndex: index } }
+                    : tab,
+                ),
               );
             }}
           />
@@ -374,6 +479,18 @@ export default function App() {
           confirmLabel="删除"
           onCancel={() => setPendingDelete(null)}
           onConfirm={() => void handleDeleteConnection()}
+        />
+      ) : null}
+
+      {pendingDanger ? (
+        <ConfirmDialog
+          statements={pendingDanger.statements}
+          onCancel={() => setPendingDanger(null)}
+          onConfirm={() => {
+            const { sqlText, tabId } = pendingDanger;
+            setPendingDanger(null);
+            void executeBatch(sqlText, tabId);
+          }}
         />
       ) : null}
     </div>

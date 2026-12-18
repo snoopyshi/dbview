@@ -535,12 +535,99 @@ button {
   background: var(--panel);
 }
 
-.tabs {
+.console-tabs {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
   padding: 8px 12px 0;
   background: var(--panel-2);
   border-bottom: 1px solid var(--line);
+}
+
+.console-tabs-list {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.console-tab {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.console-tab.active {
+  background: var(--panel);
+  color: var(--teal-deep);
+  border-color: var(--line);
+  margin-bottom: -1px;
+}
+
+.console-tab-title {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px 8px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.console-tab-close {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.console-tab-close:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+
+.console-tab-new {
+  flex-shrink: 0;
+  margin-bottom: 6px;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 0;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.result-actions {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 6px;
 }
 
 .tab {

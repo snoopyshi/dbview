@@ -6,7 +6,7 @@ Guidance for coding agents working on **DBView**, a Tauri desktop database clien
 
 DBView is a personal desktop app: connect to databases, browse schemas, run SQL, and inspect results.
 
-**v1 is complete** — shipped scope is documented in `docs/v1/features.md`. New work should follow that doc’s「v1 之后」list or an explicitly agreed next milestone; do not invent features outside the current docs without asking.
+**v1 is complete** — shipped scope is documented in `docs/v1/features.md`. **v1.1** (workbench polish) is documented in `docs/v1.1/features.md`. New work should follow those docs’ backlog or an explicitly agreed next milestone; do not invent features outside the current docs without asking.
 
 **Stack:** TypeScript + React (Vite) frontend, Rust backend via Tauri 2, package manager `pnpm`.
 
