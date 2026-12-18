@@ -1,5 +1,6 @@
+import { autocompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { MySQL } from "@codemirror/lang-sql";
+import { MySQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
 import {
   bracketMatching,
   HighlightStyle,
@@ -138,16 +139,32 @@ function chrome(connected: boolean): Extension {
       ".cm-placeholder": {
         color: "#94a3b8",
       },
+      ".cm-tooltip.cm-tooltip-autocomplete": {
+        border: "1px solid var(--line)",
+        borderRadius: "8px",
+        backgroundColor: "#fff",
+        color: "#0c1222",
+        boxShadow: "0 12px 30px rgba(15, 23, 42, 0.18)",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
+        backgroundColor: "var(--teal-soft)",
+        color: "var(--teal-deep)",
+      },
     },
     { dark },
   );
 }
 
+export type MysqlSqlSetupOptions = {
+  schema?: SQLNamespace;
+  defaultSchema?: string;
+};
+
 /**
- * MySQL highlighting, line numbers, and editing keys.
- * `MySQL.extension` is the dialect only. `sql()` would also register keyword completion.
+ * MySQL highlighting, line numbers, keyword/schema completion, and editing keys.
  */
-export function mysqlSqlSetup(): Extension {
+export function mysqlSqlSetup(options: MysqlSqlSetupOptions = {}): Extension {
+  const { schema = {}, defaultSchema } = options;
   return [
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -159,8 +176,14 @@ export function mysqlSqlSetup(): Extension {
     indentOnInput(),
     bracketMatching(),
     highlightActiveLine(),
+    autocompletion(),
     keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
-    MySQL.extension,
+    sql({
+      dialect: MySQL,
+      schema,
+      defaultSchema: defaultSchema || undefined,
+      upperCaseKeywords: true,
+    }),
     placeholder(SQL_EDITOR_PLACEHOLDER),
     EditorView.contentAttributes.of({
       spellcheck: "false",

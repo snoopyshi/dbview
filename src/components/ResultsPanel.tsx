@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { DataGrid, type Column } from "react-data-grid";
 import "react-data-grid/lib/styles.css";
+import { downloadTextFile, rowsToCsv, rowsToTsv } from "../export/resultExport";
 import type { ResultTab, SqlRowsResult } from "../types";
 
 export type ResultView =
@@ -71,28 +72,57 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
   const active =
     view.kind === "batch" ? view.items[view.activeIndex] ?? view.items[0] : null;
   const showGrid = active?.kind === "rows";
+  const rowsResult = active?.kind === "rows" ? active : null;
+
+  function exportCsv() {
+    if (!rowsResult) return;
+    const csv = rowsToCsv(rowsResult.columns, rowsResult.rows);
+    downloadTextFile("dbview-result.csv", csv);
+  }
+
+  async function copyTsv() {
+    if (!rowsResult) return;
+    const tsv = rowsToTsv(rowsResult.columns, rowsResult.rows);
+    await navigator.clipboard.writeText(tsv);
+  }
 
   return (
     <section className="results-pane">
       <div className="tabs">
-        {view.kind === "batch" ? (
-          view.items.map((item, index) => (
-            <button
-              key={`${item.kind}-${index}`}
-              type="button"
-              className={`tab${index === view.activeIndex ? " active" : ""}${
-                item.kind === "error" ? " error" : ""
-              }`}
-              onClick={() => onSelectTab?.(index)}
-            >
-              {tabLabel(item, index)}
+        <div className="tabs-row">
+          {view.kind === "batch" ? (
+            view.items.map((item, index) => (
+              <button
+                key={`${item.kind}-${index}`}
+                type="button"
+                className={`tab${index === view.activeIndex ? " active" : ""}${
+                  item.kind === "error" ? " error" : ""
+                }`}
+                onClick={() => onSelectTab?.(index)}
+              >
+                {tabLabel(item, index)}
+              </button>
+            ))
+          ) : (
+            <button type="button" className="tab active">
+              结果
             </button>
-          ))
-        ) : (
-          <button type="button" className="tab active">
-            结果
-          </button>
-        )}
+          )}
+        </div>
+        {rowsResult ? (
+          <div className="result-actions">
+            <button type="button" className="btn btn-outline btn-compact" onClick={exportCsv}>
+              导出 CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-compact"
+              onClick={() => void copyTsv()}
+            >
+              复制 TSV
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className={`results-body${showGrid ? " has-grid" : ""}`}>

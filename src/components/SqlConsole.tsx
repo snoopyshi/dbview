@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { SQLNamespace } from "@codemirror/lang-sql";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { mysqlSqlSetup, mysqlSqlTheme } from "../editor/mysqlSql";
@@ -10,8 +11,11 @@ type SqlConsoleProps = {
   connecting: boolean;
   executing: boolean;
   sessionLabel: string;
+  schemaNamespace?: SQLNamespace;
+  defaultSchema?: string;
   onSqlChange: (value: string) => void;
   onExecute: (sql: string) => void;
+  onExplain?: (sql: string) => void;
   onCancelConnecting?: () => void;
 };
 
@@ -21,13 +25,17 @@ export function SqlConsole({
   connecting,
   executing,
   sessionLabel,
+  schemaNamespace = {},
+  defaultSchema,
   onSqlChange,
   onExecute,
+  onExplain,
   onCancelConnecting,
 }: SqlConsoleProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartmentRef = useRef(new Compartment());
+  const languageCompartmentRef = useRef(new Compartment());
   const onSqlChangeRef = useRef(onSqlChange);
   const sqlRef = useRef(sql);
   const connectedRef = useRef(connected);
@@ -47,7 +55,12 @@ export function SqlConsole({
       state: EditorState.create({
         doc: sqlRef.current,
         extensions: [
-          mysqlSqlSetup(),
+          languageCompartmentRef.current.of(
+            mysqlSqlSetup({
+              schema: schemaNamespace,
+              defaultSchema,
+            }),
+          ),
           themeCompartmentRef.current.of(mysqlSqlTheme(connectedRef.current)),
           EditorView.updateListener.of((update) => {
             if (!alive) return;
@@ -73,6 +86,8 @@ export function SqlConsole({
       view.destroy();
       viewRef.current = null;
     };
+    // Mount once; schema updates reconfigure via the language compartment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -82,6 +97,19 @@ export function SqlConsole({
       effects: themeCompartmentRef.current.reconfigure(mysqlSqlTheme(connected)),
     });
   }, [connected]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: languageCompartmentRef.current.reconfigure(
+        mysqlSqlSetup({
+          schema: schemaNamespace,
+          defaultSchema,
+        }),
+      ),
+    });
+  }, [schemaNamespace, defaultSchema]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -97,14 +125,19 @@ export function SqlConsole({
   const runnable = textToRun.trim().length > 0;
   const showSelectionHint = hasTextSelection(selection.from, selection.to);
 
-  function execute() {
+  function currentRunnableText() {
     const view = viewRef.current;
-    if (!view) {
-      onExecute(textToRun);
-      return;
-    }
+    if (!view) return textToRun;
     const range = view.state.selection.main;
-    onExecute(sqlToRun(view.state.doc.toString(), range.from, range.to));
+    return sqlToRun(view.state.doc.toString(), range.from, range.to);
+  }
+
+  function execute() {
+    onExecute(currentRunnableText());
+  }
+
+  function explain() {
+    onExplain?.(currentRunnableText());
   }
 
   return (
@@ -122,6 +155,17 @@ export function SqlConsole({
             disabled={!connected || executing || !runnable}
           >
             执行
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={explain}
+            disabled={!connected || executing || !runnable || !onExplain}
+          >
+            解释
           </button>
           <span
             className={`session-pill${connecting ? " connecting" : connected ? "" : " offline"}`}
