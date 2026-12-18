@@ -1,7 +1,24 @@
-# Tauri + React + Typescript
+# DBView
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+个人用的 MySQL / MariaDB 桌面查询客户端（Tauri 2 + React + TypeScript）。
 
-## Recommended IDE Setup
+**v1 已完成。** 功能说明见 [`docs/v1/features.md`](docs/v1/features.md)。
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## 开发
+
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+仅前端：`pnpm dev`。生产构建：`pnpm tauri build`。
+
+## 检查
+
+- 前端类型检查与打包：`pnpm build`（`tsc && vite build`）
+- 单元测试：`pnpm test`（有则跑）
+
+## 说明
+
+- 连接密码存在应用数据目录的 `passwords.json`，不进 `connections.json`，也不在 UI 明文展示。
+- Agent 协作约定见 [`AGENTS.md`](AGENTS.md)。

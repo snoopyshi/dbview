@@ -4,7 +4,9 @@ Guidance for coding agents working on **DBView**, a Tauri desktop database clien
 
 ## Project overview
 
-DBView is a personal desktop app: connect to databases, browse schemas, run SQL, and inspect results. The current focus is **v1** as specified in `docs/v1/features.md`.
+DBView is a personal desktop app: connect to databases, browse schemas, run SQL, and inspect results.
+
+**v1 is complete** — shipped scope is documented in `docs/v1/features.md`. New work should follow that doc’s「v1 之后」list or an explicitly agreed next milestone; do not invent features outside the current docs without asking.
 
 **Stack:** TypeScript + React (Vite) frontend, Rust backend via Tauri 2, package manager `pnpm`.
 
@@ -27,7 +29,7 @@ Frontend only: `pnpm dev`. Production build: `pnpm tauri build`.
 
 - Match existing TypeScript/React and Rust patterns in the repo
 - Prefer small, focused modules; avoid drive-by refactors
-- Do not invent APIs or features outside the agreed v1 scope without asking
+- Do not invent APIs or features outside the agreed product docs / milestone without asking
 
 ## Safe vs ask first
 
