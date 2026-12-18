@@ -48,10 +48,21 @@ pub struct SchemaColumn {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct SchemaIndex {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SchemaTable {
     pub name: String,
     pub kind: String,
     pub columns: Vec<SchemaColumn>,
+    /// Empty for views and for tables that have no indexes. Missing on older cache files.
+    #[serde(default)]
+    pub indexes: Vec<SchemaIndex>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,6 +75,9 @@ pub struct SchemaDatabase {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaCacheFile {
+    /// Cache layout version. Missing or `0` means a pre-index cache.
+    #[serde(default)]
+    pub version: u32,
     pub fetched_at: String,
     pub databases: Vec<SchemaDatabase>,
 }

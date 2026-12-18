@@ -1,8 +1,10 @@
 mod commands;
+mod fonts;
 mod models;
 mod mysql;
 mod schema_cache;
 mod secrets;
+mod settings;
 mod store;
 
 use commands::AppState;
@@ -26,7 +28,10 @@ pub fn run() {
             commands::disconnect,
             commands::list_schema,
             commands::refresh_schema,
-            commands::execute_sql
+            commands::execute_sql,
+            commands::get_settings,
+            commands::save_settings,
+            commands::list_system_fonts
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

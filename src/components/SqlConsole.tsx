@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { mysqlSqlSetup, mysqlSqlTheme } from "../editor/mysqlSql";
+import { editorFontExtension, mysqlSqlSetup, mysqlSqlTheme } from "../editor/mysqlSql";
+import { runSqlKeymap } from "../editor/runSqlKeymap";
 import { hasTextSelection, sqlToRun } from "../editor/sqlToRun";
+import type { EditorSettings } from "../types";
+
+export type SqlConsoleHandle = {
+  /** Run the active selection or the full document. Returns false when the key should not be consumed. */
+  run: () => boolean;
+};
 
 type SqlConsoleProps = {
   sql: string;
@@ -11,6 +18,7 @@ type SqlConsoleProps = {
   connecting: boolean;
   executing: boolean;
   sessionLabel: string;
+  editorFont: EditorSettings;
   schemaNamespace?: SQLNamespace;
   defaultSchema?: string;
   onSqlChange: (value: string) => void;
@@ -19,29 +27,70 @@ type SqlConsoleProps = {
   onCancelConnecting?: () => void;
 };
 
-export function SqlConsole({
-  sql,
-  connected,
-  connecting,
-  executing,
-  sessionLabel,
-  schemaNamespace = {},
-  defaultSchema,
-  onSqlChange,
-  onExecute,
-  onExplain,
-  onCancelConnecting,
-}: SqlConsoleProps) {
+function shortcutLabel(): string {
+  if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)) {
+    return "⌘↩";
+  }
+  return "Ctrl+Enter";
+}
+
+export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function SqlConsole(
+  {
+    sql,
+    connected,
+    connecting,
+    executing,
+    sessionLabel,
+    editorFont,
+    schemaNamespace = {},
+    defaultSchema,
+    onSqlChange,
+    onExecute,
+    onExplain,
+    onCancelConnecting,
+  },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartmentRef = useRef(new Compartment());
   const languageCompartmentRef = useRef(new Compartment());
+  const fontCompartmentRef = useRef(new Compartment());
   const onSqlChangeRef = useRef(onSqlChange);
+  const onExecuteRef = useRef(onExecute);
   const sqlRef = useRef(sql);
   const connectedRef = useRef(connected);
+  const executingRef = useRef(executing);
+  const editorFontRef = useRef(editorFont);
+  const runRef = useRef<(view: EditorView) => boolean>(() => false);
   onSqlChangeRef.current = onSqlChange;
+  onExecuteRef.current = onExecute;
   sqlRef.current = sql;
   connectedRef.current = connected;
+  executingRef.current = executing;
+  editorFontRef.current = editorFont;
+
+  runRef.current = (view: EditorView) => {
+    if (executingRef.current) return true;
+    if (!connectedRef.current) return false;
+    const range = view.state.selection.main;
+    const text = sqlToRun(view.state.doc.toString(), range.from, range.to);
+    if (!text.trim()) return true;
+    onExecuteRef.current(text);
+    return true;
+  };
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      run: () => {
+        const view = viewRef.current;
+        if (!view) return false;
+        return runRef.current(view);
+      },
+    }),
+    [],
+  );
 
   const [selection, setSelection] = useState({ from: 0, to: 0 });
 
@@ -62,6 +111,8 @@ export function SqlConsole({
             }),
           ),
           themeCompartmentRef.current.of(mysqlSqlTheme(connectedRef.current)),
+          fontCompartmentRef.current.of(editorFontExtension(editorFontRef.current)),
+          runSqlKeymap((view) => runRef.current(view)),
           EditorView.updateListener.of((update) => {
             if (!alive) return;
             if (update.docChanged) {
@@ -97,6 +148,14 @@ export function SqlConsole({
       effects: themeCompartmentRef.current.reconfigure(mysqlSqlTheme(connected)),
     });
   }, [connected]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: fontCompartmentRef.current.reconfigure(editorFontExtension(editorFont)),
+    });
+  }, [editorFont]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -187,9 +246,11 @@ export function SqlConsole({
             </button>
           ) : null}
         </div>
-        <span className="hint">{showSelectionHint ? "将执行选区" : "有选区执行选区 · 否则全文"}</span>
+        <span className="hint">
+          {showSelectionHint ? "将执行选区" : `有选区执行选区 · 否则全文 · ${shortcutLabel()}`}
+        </span>
       </div>
       <div ref={hostRef} className={`sql-editor${connected ? "" : " placeholder-mode"}`} />
     </section>
   );
-}
+});

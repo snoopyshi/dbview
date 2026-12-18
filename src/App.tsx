@@ -4,25 +4,36 @@ import {
   deleteConnection,
   disconnect,
   executeSql,
+  getSettings,
   listConnections,
   listenSessionEvents,
   listSchema,
   refreshSchema,
   saveConnection,
+  saveSettings,
   testConnection,
 } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { ConsoleTabs } from "./components/ConsoleTabs";
+import { EditorFontDialog } from "./components/EditorFontDialog";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
 import { Sidebar } from "./components/Sidebar";
-import { SqlConsole } from "./components/SqlConsole";
+import { SqlConsole, type SqlConsoleHandle } from "./components/SqlConsole";
+import { WindowMenu } from "./components/WindowMenu";
 import { createConsoleTab, type ConsoleTabState } from "./consoleTabs";
+import { DEFAULT_EDITOR_FONT, normalizeEditorSettings } from "./editor/editorFont";
 import { schemaToSqlNamespace } from "./editor/schemaCompletion";
 import { findDangerousStatements } from "./sql/dangerousSql";
+import {
+  beginRunning,
+  createExecutionGate,
+  endExecution,
+  tryBeginExecution,
+} from "./sql/executionGate";
 import { splitSql } from "./sql/splitSql";
-import type { Connection, ConnectionDraft, ResultTab, SchemaDatabase } from "./types";
+import type { Connection, ConnectionDraft, EditorSettings, ResultTab, SchemaDatabase } from "./types";
 import "./styles/workspace.css";
 
 function parseMysqlError(text: string): { code: number; message: string } {
@@ -82,9 +93,19 @@ export default function App() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [editorFont, setEditorFont] = useState<EditorSettings>(DEFAULT_EDITOR_FONT);
+  const [fontDialogOpen, setFontDialogOpen] = useState(false);
   const activeConnectionIdRef = useRef<string | null>(null);
+  const sqlConsoleRef = useRef<SqlConsoleHandle>(null);
+  const gateRef = useRef(createExecutionGate());
+  const fontDirtyRef = useRef(false);
+  const persistDisabledRef = useRef(false);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const connectGenerationRef = useRef(0);
   activeConnectionIdRef.current = activeConnectionId;
+  const blockRunRef = useRef(false);
+  blockRunRef.current =
+    dialog !== null || pendingDelete !== null || pendingDanger !== null || fontDialogOpen;
 
   const activeConnection = useMemo(
     () => connections.find((c) => c.id === activeConnectionId) ?? null,
@@ -127,6 +148,55 @@ export default function App() {
       setConnections([]);
     });
   }, []);
+
+  useEffect(() => {
+    void getSettings()
+      .then((settings) => {
+        if (fontDirtyRef.current) return;
+        setEditorFont(normalizeEditorSettings(settings));
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (event.key !== "Enter" || event.altKey || event.shiftKey) return;
+      if (!event.metaKey && !event.ctrlKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, .cm-editor, [contenteditable='true']")) return;
+      if (document.querySelector(".overlay")) return;
+      const handled = sqlConsoleRef.current?.run() ?? false;
+      if (handled) event.preventDefault();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  function persistEditorFont(next: EditorSettings) {
+    if (persistDisabledRef.current) return;
+    const normalized = normalizeEditorSettings(next);
+    saveChainRef.current = saveChainRef.current.then(async () => {
+      if (persistDisabledRef.current) return;
+      try {
+        await saveSettings(normalized);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("桌面窗口")) {
+          persistDisabledRef.current = true;
+          return;
+        }
+        setBanner(message);
+      }
+    });
+  }
+
+  function updateEditorFont(next: EditorSettings) {
+    const normalized = normalizeEditorSettings(next);
+    fontDirtyRef.current = true;
+    setEditorFont(normalized);
+    persistEditorFont(normalized);
+  }
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -246,28 +316,32 @@ export default function App() {
   }
 
   async function executeBatch(sqlText: string, tabId: string) {
-    if (!connected || executing) return;
-    const statements = splitSql(sqlText);
-    if (statements.length === 0) {
-      setTabResult(tabId, {
-        kind: "batch",
-        items: [
-          {
-            kind: "error",
-            statementIndex: 1,
-            code: 0,
-            message: "没有可执行的语句",
-            durationMs: 0,
-          },
-        ],
-        activeIndex: 0,
-      });
+    if (!connected) {
+      endExecution(gateRef.current);
       return;
     }
-
+    if (!beginRunning(gateRef.current)) return;
     setExecuting(true);
     const items: ResultTab[] = [];
     try {
+      const statements = splitSql(sqlText);
+      if (statements.length === 0) {
+        setTabResult(tabId, {
+          kind: "batch",
+          items: [
+            {
+              kind: "error",
+              statementIndex: 1,
+              code: 0,
+              message: "没有可执行的语句",
+              durationMs: 0,
+            },
+          ],
+          activeIndex: 0,
+        });
+        return;
+      }
+
       for (let index = 0; index < statements.length; index += 1) {
         const started = performance.now();
         try {
@@ -304,12 +378,14 @@ export default function App() {
         activeIndex: Math.max(0, items.length - 1),
       });
     } finally {
+      endExecution(gateRef.current);
       setExecuting(false);
     }
   }
 
   function requestExecute(sqlText: string) {
-    if (!activeTab || !connected || executing) return;
+    if (!activeTab || blockRunRef.current) return;
+    if (!tryBeginExecution(gateRef.current, connected)) return;
     const statements = splitSql(sqlText);
     const dangerous = findDangerousStatements(statements);
     if (dangerous.length > 0) {
@@ -320,7 +396,8 @@ export default function App() {
   }
 
   function requestExplain(sqlText: string) {
-    if (!activeTab || !connected || executing) return;
+    if (!activeTab || blockRunRef.current) return;
+    if (!tryBeginExecution(gateRef.current, connected)) return;
     void executeBatch(wrapExplain(sqlText), activeTab.id);
   }
 
@@ -404,6 +481,7 @@ export default function App() {
 
   return (
     <div className="app-root">
+      <WindowMenu onOpenEditorFont={() => setFontDialogOpen(true)} />
       <div className="shell">
         <Sidebar
           connections={connections}
@@ -432,12 +510,14 @@ export default function App() {
             onRename={(id, title) => updateTab(id, { title })}
           />
           <SqlConsole
+            ref={sqlConsoleRef}
             key={activeTab.id}
             sql={activeTab.sql}
             connected={connected}
             connecting={connectingId !== null}
-            executing={executing}
+            executing={executing || pendingDanger !== null}
             sessionLabel={sessionLabel}
+            editorFont={editorFont}
             schemaNamespace={schemaNamespace}
             defaultSchema={defaultSchema}
             onSqlChange={(value) => updateTab(activeTab.id, { sql: value })}
@@ -485,12 +565,23 @@ export default function App() {
       {pendingDanger ? (
         <ConfirmDialog
           statements={pendingDanger.statements}
-          onCancel={() => setPendingDanger(null)}
+          onCancel={() => {
+            endExecution(gateRef.current);
+            setPendingDanger(null);
+          }}
           onConfirm={() => {
             const { sqlText, tabId } = pendingDanger;
             setPendingDanger(null);
             void executeBatch(sqlText, tabId);
           }}
+        />
+      ) : null}
+
+      {fontDialogOpen ? (
+        <EditorFontDialog
+          value={editorFont}
+          onChange={updateEditorFont}
+          onClose={() => setFontDialogOpen(false)}
         />
       ) : null}
     </div>

@@ -4,12 +4,21 @@ import {
   Columns3,
   Database,
   Eye,
+  Hash,
   Key,
+  ListTree,
   Table,
   type LucideIcon,
 } from "lucide-react";
 
-export type TreeObjectKind = "database" | "table" | "view" | "column" | "primaryKey";
+export type TreeObjectKind =
+  | "database"
+  | "table"
+  | "view"
+  | "column"
+  | "primaryKey"
+  | "indexes"
+  | "index";
 
 const OBJECT_ICONS: Record<TreeObjectKind, LucideIcon> = {
   database: Database,
@@ -17,6 +26,8 @@ const OBJECT_ICONS: Record<TreeObjectKind, LucideIcon> = {
   view: Eye,
   column: Columns3,
   primaryKey: Key,
+  indexes: ListTree,
+  index: Hash,
 };
 
 const ICON_CLASS: Record<TreeObjectKind, string> = {
@@ -25,6 +36,8 @@ const ICON_CLASS: Record<TreeObjectKind, string> = {
   view: "tree-icon tree-icon-view",
   column: "tree-icon tree-icon-column",
   primaryKey: "tree-icon tree-icon-key",
+  indexes: "tree-icon tree-icon-indexes",
+  index: "tree-icon tree-icon-index",
 };
 
 export function tableObjectKind(kind: string): "table" | "view" {

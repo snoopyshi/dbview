@@ -3,10 +3,12 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Connection,
   ConnectionDraft,
+  EditorSettings,
   SchemaDatabase,
   SessionLostEvent,
   SessionRestoredEvent,
   SqlStatementResult,
+  SystemFont,
 } from "./types";
 
 const DESKTOP_ONLY = "请在 DBView 桌面窗口中使用连接功能";
@@ -81,6 +83,18 @@ export function refreshSchema() {
 
 export function executeSql(sql: string) {
   return call<SqlStatementResult[]>("execute_sql", { sql });
+}
+
+export function getSettings() {
+  return call<EditorSettings>("get_settings");
+}
+
+export function saveSettings(settings: EditorSettings) {
+  return call<EditorSettings>("save_settings", { settings });
+}
+
+export function listSystemFonts() {
+  return call<SystemFont[]>("list_system_fonts");
 }
 
 export async function listenSessionEvents(handlers: {

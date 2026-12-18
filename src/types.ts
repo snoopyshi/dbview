@@ -29,10 +29,27 @@ export type SchemaColumn = {
   primaryKey: boolean;
 };
 
+export type SchemaIndex = {
+  name: string;
+  columns: string[];
+  unique: boolean;
+};
+
 export type SchemaTable = {
   name: string;
   kind: string;
   columns: SchemaColumn[];
+  indexes?: SchemaIndex[];
+};
+
+export type EditorSettings = {
+  editorFontFamily: string;
+  editorFontSize: number;
+};
+
+export type SystemFont = {
+  family: string;
+  monospace: boolean;
 };
 
 export type SchemaDatabase = {

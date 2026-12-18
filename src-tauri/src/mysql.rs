@@ -1,5 +1,5 @@
 use crate::models::{
-    ConnectionRecord, SchemaColumn, SchemaDatabase, SchemaTable, SqlStatementResult,
+    ConnectionRecord, SchemaColumn, SchemaDatabase, SchemaIndex, SchemaTable, SqlStatementResult,
     TestConnectionInput,
 };
 use mysql_async::consts::{ColumnFlags, ColumnType};
@@ -36,6 +36,76 @@ where
     Fut: Future<Output = Result<T, String>>,
 {
     with_connect_timeout_secs(CONNECT_TIMEOUT_SECS, fut).await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexStatistic {
+    table_name: String,
+    index_name: String,
+    seq: u32,
+    column_name: Option<String>,
+    non_unique: bool,
+}
+
+fn parse_index_rows(
+    rows: Vec<(String, String, String, Option<String>, String)>,
+) -> Vec<IndexStatistic> {
+    rows.into_iter()
+        .map(
+            |(table_name, index_name, seq, column_name, non_unique)| IndexStatistic {
+                table_name,
+                index_name,
+                seq: seq.trim().parse().unwrap_or(0),
+                column_name,
+                non_unique: non_unique.trim() != "0",
+            },
+        )
+        .collect()
+}
+
+fn index_column_label(column_name: &Option<String>) -> String {
+    match column_name {
+        Some(name) if !name.trim().is_empty() => name.clone(),
+        _ => "表达式".to_string(),
+    }
+}
+
+/// Group STATISTICS rows into per-table indexes. Columns follow SEQ_IN_INDEX.
+/// PRIMARY is listed before other indexes.
+fn group_table_indexes(rows: &[IndexStatistic]) -> BTreeMap<String, Vec<SchemaIndex>> {
+    let mut ordered = rows.to_vec();
+    ordered.sort_by(|a, b| {
+        (&a.table_name, &a.index_name, a.seq).cmp(&(&b.table_name, &b.index_name, b.seq))
+    });
+
+    let mut grouped: BTreeMap<String, Vec<SchemaIndex>> = BTreeMap::new();
+    for row in ordered {
+        let label = index_column_label(&row.column_name);
+        let indexes = grouped.entry(row.table_name).or_default();
+        if let Some(existing) = indexes
+            .iter_mut()
+            .find(|index| index.name == row.index_name)
+        {
+            existing.columns.push(label);
+        } else {
+            indexes.push(SchemaIndex {
+                name: row.index_name,
+                columns: vec![label],
+                unique: !row.non_unique,
+            });
+        }
+    }
+
+    for indexes in grouped.values_mut() {
+        indexes.sort_by(|a, b| {
+            let rank = |name: &str| u8::from(!name.eq_ignore_ascii_case("PRIMARY"));
+            rank(&a.name)
+                .cmp(&rank(&b.name))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
+    grouped
 }
 
 //链接会话
@@ -165,13 +235,18 @@ impl Session {
 
         let mut columns_by_table: BTreeMap<String, Vec<SchemaColumn>> = BTreeMap::new();
         for (table, name, data_type, nullable, column_key) in column_rows {
-            columns_by_table.entry(table).or_default().push(SchemaColumn {
-                name,
-                data_type,
-                nullable: nullable.eq_ignore_ascii_case("YES"),
-                primary_key: column_key.eq_ignore_ascii_case("PRI"),
-            });
+            columns_by_table
+                .entry(table)
+                .or_default()
+                .push(SchemaColumn {
+                    name,
+                    data_type,
+                    nullable: nullable.eq_ignore_ascii_case("YES"),
+                    primary_key: column_key.eq_ignore_ascii_case("PRI"),
+                });
         }
+
+        let mut indexes_by_table = self.list_indexes(schema).await?;
 
         Ok(table_rows
             .into_iter()
@@ -182,13 +257,33 @@ impl Session {
                     "TABLE".to_string()
                 };
                 let columns = columns_by_table.remove(&name).unwrap_or_default();
+                let indexes = indexes_by_table.remove(&name).unwrap_or_default();
                 SchemaTable {
                     name,
                     kind,
                     columns,
+                    indexes,
                 }
             })
             .collect())
+    }
+
+    async fn list_indexes(
+        &mut self,
+        schema: &str,
+    ) -> Result<BTreeMap<String, Vec<SchemaIndex>>, String> {
+        let rows: Vec<(String, String, String, Option<String>, String)> = self
+            .conn
+            .exec(
+                "SELECT TABLE_NAME, INDEX_NAME, CAST(SEQ_IN_INDEX AS CHAR), COLUMN_NAME, CAST(NON_UNIQUE AS CHAR) \
+                 FROM information_schema.STATISTICS \
+                 WHERE TABLE_SCHEMA = ? \
+                 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+                (schema,),
+            )
+            .await
+            .map_err(format_mysql_error)?;
+        Ok(group_table_indexes(&parse_index_rows(rows)))
     }
 
     pub async fn execute_sql(&mut self, sql: &str) -> Result<Vec<SqlStatementResult>, String> {
@@ -422,10 +517,99 @@ mod format_tests {
     }
 
     #[test]
+    fn statistics_rows_become_ordered_indexes() {
+        let rows = parse_index_rows(vec![
+            (
+                "orders".into(),
+                "idx_user".into(),
+                "2".into(),
+                Some("created_at".into()),
+                "1".into(),
+            ),
+            (
+                "users".into(),
+                "idx_email".into(),
+                "1".into(),
+                Some("email".into()),
+                "1".into(),
+            ),
+            (
+                "users".into(),
+                "PRIMARY".into(),
+                "1".into(),
+                Some("id".into()),
+                "0".into(),
+            ),
+            (
+                "users".into(),
+                "uniq_name".into(),
+                "2".into(),
+                Some("name".into()),
+                "0".into(),
+            ),
+            (
+                "users".into(),
+                "uniq_name".into(),
+                "1".into(),
+                Some("email".into()),
+                "0".into(),
+            ),
+            (
+                "users".into(),
+                "idx_expr".into(),
+                "1".into(),
+                None,
+                "1".into(),
+            ),
+            (
+                "orders".into(),
+                "idx_user".into(),
+                "1".into(),
+                Some("user_id".into()),
+                "1".into(),
+            ),
+        ]);
+        let grouped = group_table_indexes(&rows);
+        let users = grouped.get("users").unwrap();
+        assert_eq!(
+            users,
+            &vec![
+                SchemaIndex {
+                    name: "PRIMARY".into(),
+                    columns: vec!["id".into()],
+                    unique: true,
+                },
+                SchemaIndex {
+                    name: "idx_email".into(),
+                    columns: vec!["email".into()],
+                    unique: false,
+                },
+                SchemaIndex {
+                    name: "idx_expr".into(),
+                    columns: vec!["表达式".into()],
+                    unique: false,
+                },
+                SchemaIndex {
+                    name: "uniq_name".into(),
+                    columns: vec!["email".into(), "name".into()],
+                    unique: true,
+                },
+            ]
+        );
+        let orders = grouped.get("orders").unwrap();
+        assert_eq!(
+            orders[0].columns,
+            vec!["user_id".to_string(), "created_at".to_string()]
+        );
+    }
+
+    #[test]
     fn connect_timeout_message_is_detectable() {
         let message = connect_timeout_error();
         assert!(is_connect_timeout(&message), "{message}");
-        assert!(!is_connect_timeout("Input/output error: Operation timed out"));
+        assert!(!is_connect_timeout(
+            "Input/output error: Operation timed out"
+        ));
     }
 
     #[tokio::test]
@@ -470,8 +654,31 @@ mod live_tests {
             .find(|table| table.name == "users")
             .expect("users table");
         assert_eq!(users.kind, "TABLE");
-        assert!(users.columns.iter().any(|col| col.name == "id" && col.primary_key));
-        assert!(app.tables.iter().any(|table| table.name == "active_users" && table.kind == "VIEW"));
+        assert!(
+            users
+                .columns
+                .iter()
+                .any(|col| col.name == "id" && col.primary_key)
+        );
+        assert!(
+            users
+                .indexes
+                .iter()
+                .any(|index| index.name.eq_ignore_ascii_case("PRIMARY")
+                    && index.columns.iter().any(|column| column == "id")),
+            "users indexes: {:?}",
+            users.indexes
+        );
+        let active_users = app
+            .tables
+            .iter()
+            .find(|table| table.name == "active_users" && table.kind == "VIEW")
+            .expect("active_users view");
+        assert!(
+            active_users.indexes.is_empty(),
+            "{:?}",
+            active_users.indexes
+        );
         session.disconnect().await.expect("disconnect");
     }
 
@@ -515,7 +722,10 @@ mod live_tests {
             .execute_sql("SELEC 1")
             .await
             .expect_err("syntax error");
-        assert!(err.contains("1064") || err.to_lowercase().contains("syntax"), "{err}");
+        assert!(
+            err.contains("1064") || err.to_lowercase().contains("syntax"),
+            "{err}"
+        );
         session.disconnect().await.expect("disconnect");
     }
 

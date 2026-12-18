@@ -3,6 +3,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// v2 stores index metadata on each table. Older files still parse, but are stale.
+pub const SCHEMA_CACHE_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadedSchemaCache {
+    Fresh(Vec<SchemaDatabase>),
+    /// Readable cache from a previous layout. Caller should refresh, then fall back to this.
+    Stale(Vec<SchemaDatabase>),
+}
+
 pub fn cache_path(cache_dir: &Path, connection_id: &str) -> Result<PathBuf, String> {
     if connection_id.is_empty()
         || !connection_id
@@ -17,7 +27,7 @@ pub fn cache_path(cache_dir: &Path, connection_id: &str) -> Result<PathBuf, Stri
 pub fn load_schema_cache(
     cache_dir: &Path,
     connection_id: &str,
-) -> Result<Option<Vec<SchemaDatabase>>, String> {
+) -> Result<Option<LoadedSchemaCache>, String> {
     let path = cache_path(cache_dir, connection_id)?;
     if !path.exists() {
         return Ok(None);
@@ -27,7 +37,10 @@ pub fn load_schema_cache(
         Err(_) => return Ok(None),
     };
     match serde_json::from_str::<SchemaCacheFile>(&raw) {
-        Ok(file) => Ok(Some(file.databases)),
+        Ok(file) if file.version >= SCHEMA_CACHE_VERSION => {
+            Ok(Some(LoadedSchemaCache::Fresh(file.databases)))
+        }
+        Ok(file) => Ok(Some(LoadedSchemaCache::Stale(file.databases))),
         Err(_) => Ok(None),
     }
 }
@@ -40,10 +53,12 @@ pub fn save_schema_cache(
     fs::create_dir_all(cache_dir).map_err(|e| format!("无法创建 schema 缓存目录: {e}"))?;
     let path = cache_path(cache_dir, connection_id)?;
     let file = SchemaCacheFile {
+        version: SCHEMA_CACHE_VERSION,
         fetched_at: fetched_at_now(),
         databases: databases.to_vec(),
     };
-    let raw = serde_json::to_string_pretty(&file).map_err(|e| format!("序列化 schema 缓存失败: {e}"))?;
+    let raw =
+        serde_json::to_string_pretty(&file).map_err(|e| format!("序列化 schema 缓存失败: {e}"))?;
     fs::write(path, raw).map_err(|e| format!("保存 schema 缓存失败: {e}"))
 }
 
@@ -91,7 +106,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{SchemaColumn, SchemaTable};
+    use crate::models::{SchemaColumn, SchemaIndex, SchemaTable};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir() -> PathBuf {
@@ -114,6 +129,11 @@ mod tests {
                     nullable: false,
                     primary_key: true,
                 }],
+                indexes: vec![SchemaIndex {
+                    name: "PRIMARY".into(),
+                    columns: vec!["id".into()],
+                    unique: true,
+                }],
             }],
         }]
     }
@@ -123,7 +143,9 @@ mod tests {
         let dir = temp_dir();
         save_schema_cache(&dir, "conn-1", &sample()).unwrap();
         let loaded = load_schema_cache(&dir, "conn-1").unwrap();
-        assert_eq!(loaded, Some(sample()));
+        assert_eq!(loaded, Some(LoadedSchemaCache::Fresh(sample())));
+        let raw = fs::read_to_string(cache_path(&dir, "conn-1").unwrap()).unwrap();
+        assert!(raw.contains("\"version\": 2"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -141,11 +163,12 @@ mod tests {
                     nullable: false,
                     primary_key: false,
                 }],
+                indexes: Vec::new(),
             }],
         }];
         save_schema_cache(&dir, "conn-1", &databases).unwrap();
         let loaded = load_schema_cache(&dir, "conn-1").unwrap();
-        assert_eq!(loaded, Some(databases));
+        assert_eq!(loaded, Some(LoadedSchemaCache::Fresh(databases)));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -156,6 +179,41 @@ mod tests {
         fs::write(dir.join("conn-1.json"), "{not-json").unwrap();
         let loaded = load_schema_cache(&dir, "conn-1").unwrap();
         assert_eq!(loaded, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_cache_without_indexes_is_stale_but_readable() {
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("conn-1.json"),
+            r#"{
+              "fetchedAt": "2026-01-01T00:00:00Z",
+              "databases": [{
+                "name": "app",
+                "tables": [{
+                  "name": "users",
+                  "kind": "TABLE",
+                  "columns": [{
+                    "name": "id",
+                    "dataType": "int",
+                    "nullable": false,
+                    "primaryKey": true
+                  }]
+                }]
+              }]
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_schema_cache(&dir, "conn-1").unwrap();
+        match loaded {
+            Some(LoadedSchemaCache::Stale(databases)) => {
+                assert_eq!(databases[0].tables[0].indexes, Vec::new());
+                assert_eq!(databases[0].tables[0].columns[0].name, "id");
+            }
+            other => panic!("expected stale cache, got {other:?}"),
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

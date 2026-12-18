@@ -14,6 +14,7 @@ const schema: SchemaDatabase[] = [
           { name: "id", dataType: "int", nullable: false, primaryKey: true },
           { name: "email", dataType: "varchar", nullable: false, primaryKey: false },
         ],
+        indexes: [{ name: "idx_email", columns: ["email"], unique: true }],
       },
     ],
   },

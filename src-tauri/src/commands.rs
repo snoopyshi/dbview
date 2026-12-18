@@ -1,10 +1,14 @@
+use crate::fonts::{self, SystemFont};
 use crate::models::{
     ConnectionRecord, SaveConnectionInput, SchemaDatabase, SessionLostEvent, SessionRestoredEvent,
     SqlStatementResult, TestConnectionInput,
 };
 use crate::mysql::{self, Session};
-use crate::schema_cache::{delete_schema_cache, load_schema_cache, save_schema_cache};
+use crate::schema_cache::{
+    LoadedSchemaCache, delete_schema_cache, load_schema_cache, save_schema_cache,
+};
 use crate::secrets::{FileSecretStore, SecretStore};
+use crate::settings::{self, AppSettings};
 use crate::store::{load_connections, save_connections};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,12 +34,14 @@ pub enum SessionSlot {
 
 pub struct AppState {
     pub store_path: PathBuf,
+    pub settings_path: PathBuf,
     pub cache_dir: PathBuf,
     pub secrets: FileSecretStore,
     pub live: Mutex<SessionSlot>,
     pub session_changed: Notify,
     pub epoch: AtomicU64,
     pub app: AppHandle,
+    pub system_fonts: std::sync::Mutex<Option<Vec<SystemFont>>>,
 }
 
 impl AppState {
@@ -46,12 +52,14 @@ impl AppState {
             .map_err(|e| format!("无法解析应用数据目录: {e}"))?;
         Ok(Self {
             store_path: dir.join("connections.json"),
+            settings_path: dir.join("settings.json"),
             cache_dir: dir.join("schema-cache"),
             secrets: FileSecretStore::new(dir.join("passwords.json")),
             live: Mutex::new(SessionSlot::Empty),
             session_changed: Notify::new(),
             epoch: AtomicU64::new(0),
             app: app.clone(),
+            system_fonts: std::sync::Mutex::new(None),
         })
     }
 }
@@ -119,9 +127,7 @@ async fn current_connection_id(state: &AppState) -> Result<String, String> {
     let guard = lock_live(state).await?;
     match &*guard {
         SessionSlot::Live(live) => Ok(live.connection_id.clone()),
-        SessionSlot::Empty | SessionSlot::Reconnecting { .. } => {
-            Err("当前没有打开的连接".into())
-        }
+        SessionSlot::Empty | SessionSlot::Reconnecting { .. } => Err("当前没有打开的连接".into()),
     }
 }
 
@@ -204,11 +210,7 @@ async fn reconnect_once(state: &AppState, epoch: u64, connection_id: &str) -> Re
     finish_reconnect(state, epoch, connection_id, opened).await
 }
 
-async fn recover_lost_session(
-    state: &AppState,
-    connection_id: String,
-    original: String,
-) -> String {
+async fn recover_lost_session(state: &AppState, connection_id: String, original: String) -> String {
     let epoch = current_epoch(state);
     {
         let mut guard = state.live.lock().await;
@@ -248,7 +250,8 @@ fn spawn_heartbeat(app: AppHandle, connection_id: String, epoch: u64) {
                 };
                 match &mut *guard {
                     SessionSlot::Live(live)
-                        if live.connection_id == connection_id && current_epoch(&state) == epoch =>
+                        if live.connection_id == connection_id
+                            && current_epoch(&state) == epoch =>
                     {
                         live.session.ping().await
                     }
@@ -268,14 +271,16 @@ fn spawn_heartbeat(app: AppHandle, connection_id: String, epoch: u64) {
                 let mut guard = state.live.lock().await;
                 match &*guard {
                     SessionSlot::Live(live)
-                        if live.connection_id == connection_id && current_epoch(&state) == epoch =>
+                        if live.connection_id == connection_id
+                            && current_epoch(&state) == epoch =>
                     {
                         *guard = SessionSlot::Reconnecting {
                             connection_id: connection_id.clone(),
                         };
                     }
-                    SessionSlot::Reconnecting { connection_id: current }
-                        if current == &connection_id => {}
+                    SessionSlot::Reconnecting {
+                        connection_id: current,
+                    } if current == &connection_id => {}
                     _ => break,
                 }
             }
@@ -456,11 +461,50 @@ async fn fetch_and_store_schema(state: &AppState) -> Result<Vec<SchemaDatabase>,
 pub async fn list_schema(state: State<'_, AppState>) -> Result<Vec<SchemaDatabase>, String> {
     let connection_id = current_connection_id(&state).await?;
 
-    if let Some(databases) = load_schema_cache(&state.cache_dir, &connection_id)? {
-        return Ok(databases);
+    match load_schema_cache(&state.cache_dir, &connection_id)? {
+        Some(LoadedSchemaCache::Fresh(databases)) => Ok(databases),
+        Some(LoadedSchemaCache::Stale(stale)) => match fetch_and_store_schema(&state).await {
+            Ok(databases) => Ok(databases),
+            Err(_) => Ok(stale),
+        },
+        None => fetch_and_store_schema(&state).await,
     }
+}
 
-    fetch_and_store_schema(&state).await
+/// 读取编辑器字体等本机设置。文件缺失或损坏时返回默认值。
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    settings::load_settings(&state.settings_path)
+}
+
+/// 保存编辑器字体与字号到应用数据目录的 settings.json。
+#[tauri::command]
+pub fn save_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    settings::save_settings(&state.settings_path, &settings)
+}
+
+/// 列出本机已安装字体。等宽字体排在前面。结果在进程内缓存。
+#[tauri::command]
+pub async fn list_system_fonts(state: State<'_, AppState>) -> Result<Vec<SystemFont>, String> {
+    if let Some(cached) = state
+        .system_fonts
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+    {
+        return Ok(cached);
+    }
+    let fonts = tokio::task::spawn_blocking(fonts::enumerate_system_fonts)
+        .await
+        .map_err(|err| format!("枚举系统字体失败: {err}"))?;
+    *state
+        .system_fonts
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = Some(fonts.clone());
+    Ok(fonts)
 }
 
 /// 忽略缓存，重新拉取并覆盖本地 schema。

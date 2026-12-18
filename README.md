@@ -2,8 +2,7 @@
 
 个人用的 MySQL / MariaDB 桌面查询客户端（Tauri 2 + React + TypeScript）。
 
-**v1 / v1.1 已完成。** 说明见 [`docs/v1/features.md`](docs/v1/features.md)、[`docs/v1.1/features.md`](docs/v1.1/features.md)。  
-**v1.2** 范围见 [`docs/v1.2/features.md`](docs/v1.2/features.md)。
+**v1 / v1.1 / v1.2 已完成。** 说明见 [`docs/v1/features.md`](docs/v1/features.md)、[`docs/v1.1/features.md`](docs/v1.1/features.md)、[`docs/v1.2/features.md`](docs/v1.2/features.md)。
 
 ## 开发
 
@@ -22,4 +21,5 @@ pnpm tauri dev
 ## 说明
 
 - 连接密码存在应用数据目录的 `passwords.json`，不进 `connections.json`，也不在 UI 明文展示。
+- 编辑器字体和字号存在同一目录的 `settings.json`。
 - Agent 协作约定见 [`AGENTS.md`](AGENTS.md)。

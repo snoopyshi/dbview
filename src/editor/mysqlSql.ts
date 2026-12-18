@@ -8,6 +8,8 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
+import { cssFontFamily, clampEditorFontSize } from "./editorFont.ts";
+import type { EditorSettings } from "../types";
 import {
   drawSelection,
   dropCursor,
@@ -105,8 +107,6 @@ function chrome(connected: boolean): Extension {
         outline: "none",
       },
       ".cm-scroller": {
-        fontFamily: "var(--mono), ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "13px",
         lineHeight: "1.7",
         overflow: "auto",
       },
@@ -195,4 +195,16 @@ export function mysqlSqlSetup(options: MysqlSqlSetupOptions = {}): Extension {
 /** Dark slate editor when connected, light dashed-editor tones when not. */
 export function mysqlSqlTheme(connected: boolean): Extension {
   return [chrome(connected), syntaxHighlighting(connected ? darkHighlight : lightHighlight)];
+}
+
+/** Font family and size for every SQL tab. Reconfigured without rebuilding the syntax theme. */
+export function editorFontExtension(settings: EditorSettings): Extension {
+  const size = clampEditorFontSize(settings.editorFontSize);
+  const family = cssFontFamily(settings.editorFontFamily);
+  return EditorView.theme({
+    "&.cm-editor, & .cm-scroller, & .cm-content, & .cm-gutters": {
+      fontFamily: family,
+      fontSize: `${size}px`,
+    },
+  });
 }
