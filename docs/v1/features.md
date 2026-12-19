@@ -45,4 +45,5 @@ v1 是一个 MySQL / MariaDB 查询工作台。用户保存连接，浏览库表
 
 - **v1.1**（已完成，见 `docs/v1.1/features.md`）：危险语句确认、自动补全、EXPLAIN、导出、多 SQL Tab。
 - **v1.2**（已完成，见 `docs/v1.2/features.md`）：编辑器字体/字号、快捷键执行、对象树表数量与索引。
+- **v1.3**（已规划，见 `docs/v1.3/features.md`）：取消执行、查询历史、恢复 SQL Tab。
 - 更远：SSH 隧道、单元格编辑、外键 / 存储过程 / 触发器管理 UI、ER 图、PostgreSQL、自定义 CA / 客户端证书。

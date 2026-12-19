@@ -38,6 +38,10 @@ v1.2 在 v1 / v1.1 工作台之上，加强 SQL 编辑器可用性，并加深�
 - 索引随 `list_schema` 从 `information_schema.STATISTICS` 读取，字段为 `name`、`columns`（按顺序）、`unique`。表达式索引用「表达式」占位。
 - Schema 缓存版本为 2。旧缓存仍能读；下次打开连接会尝试重拉，失败则暂时沿用旧数据（索引为空，直到 Refresh 成功）。
 
+## 后续里程碑
+
+- **v1.3**（已规划，见 `docs/v1.3/features.md`）：取消执行、查询历史、恢复 SQL Tab。
+
 ## 明确不做（留给后续）
 
 SSH 隧道、单元格编辑、外键 / 存储过程 / 触发器管理 UI、ER 图、PostgreSQL、自定义 CA / 客户端证书、更深 JOIN 别名补全、`EXPLAIN ANALYZE`、连接列表图标。
