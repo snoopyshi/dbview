@@ -97,6 +97,19 @@ export function listSystemFonts() {
   return call<SystemFont[]>("list_system_fonts");
 }
 
+export async function listenOpenEditorFont(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) {
+    return () => undefined;
+  }
+  return listen("open-editor-font", () => {
+    handler();
+  });
+}
+
+export function isDesktopApp() {
+  return isTauri();
+}
+
 export async function listenSessionEvents(handlers: {
   onRestored: (event: SessionRestoredEvent) => void;
   onLost: (event: SessionLostEvent) => void;

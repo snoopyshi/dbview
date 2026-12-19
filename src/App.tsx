@@ -5,7 +5,9 @@ import {
   disconnect,
   executeSql,
   getSettings,
+  isDesktopApp,
   listConnections,
+  listenOpenEditorFont,
   listenSessionEvents,
   listSchema,
   refreshSchema,
@@ -197,6 +199,16 @@ export default function App() {
     setEditorFont(normalized);
     persistEditorFont(normalized);
   }
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenOpenEditorFont(() => setFontDialogOpen(true)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -481,7 +493,7 @@ export default function App() {
 
   return (
     <div className="app-root">
-      <WindowMenu onOpenEditorFont={() => setFontDialogOpen(true)} />
+      {isDesktopApp() ? null : <WindowMenu onOpenEditorFont={() => setFontDialogOpen(true)} />}
       <div className="shell">
         <Sidebar
           connections={connections}

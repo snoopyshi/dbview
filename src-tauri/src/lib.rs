@@ -1,5 +1,6 @@
 mod commands;
 mod fonts;
+mod menu;
 mod models;
 mod mysql;
 mod schema_cache;
@@ -14,10 +15,14 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .menu(|handle| menu::build(handle))
         .setup(|app| {
             let state = AppState::from_app(app.handle()).map_err(|e| e.to_string())?;
             app.manage(state);
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            menu::handle_event(app, event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_connections,
