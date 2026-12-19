@@ -591,6 +591,70 @@ button {
   white-space: nowrap;
 }
 
+.history-panel {
+  position: absolute;
+  z-index: 12;
+  top: 86px;
+  right: 16px;
+  width: min(420px, calc(100% - 32px));
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: var(--shadow-dialog);
+}
+
+.history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.history-empty {
+  padding: 18px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+}
+
+.history-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.history-item:hover {
+  background: var(--cyan-soft);
+}
+
+.history-sql {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.history-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .sql-editor {
   flex: 1;
   min-height: 0;

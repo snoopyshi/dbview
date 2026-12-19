@@ -17,6 +17,8 @@ type SqlConsoleProps = {
   connected: boolean;
   connecting: boolean;
   executing: boolean;
+  running: boolean;
+  historyEnabled: boolean;
   sessionLabel: string;
   editorFont: EditorSettings;
   schemaNamespace?: SQLNamespace;
@@ -24,6 +26,8 @@ type SqlConsoleProps = {
   onSqlChange: (value: string) => void;
   onExecute: (sql: string) => void;
   onExplain?: (sql: string) => void;
+  onCancel?: () => void;
+  onOpenHistory?: () => void;
   onCancelConnecting?: () => void;
 };
 
@@ -40,6 +44,8 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
     connected,
     connecting,
     executing,
+    running,
+    historyEnabled,
     sessionLabel,
     editorFont,
     schemaNamespace = {},
@@ -47,6 +53,8 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
     onSqlChange,
     onExecute,
     onExplain,
+    onCancel,
+    onOpenHistory,
     onCancelConnecting,
   },
   ref,
@@ -210,10 +218,10 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
               // Keep focus in the editor so the selection is still available on click.
               event.preventDefault();
             }}
-            onClick={execute}
-            disabled={!connected || executing || !runnable}
+            onClick={running ? onCancel : execute}
+            disabled={running ? !onCancel : !connected || executing || !runnable}
           >
-            执行
+            {running ? "取消" : "执行"}
           </button>
           <button
             type="button"
@@ -222,9 +230,17 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
               event.preventDefault();
             }}
             onClick={explain}
-            disabled={!connected || executing || !runnable || !onExplain}
+            disabled={!connected || executing || running || !runnable || !onExplain}
           >
             解释
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={onOpenHistory}
+            disabled={!historyEnabled || !onOpenHistory}
+          >
+            历史
           </button>
           <span
             className={`session-pill${connecting ? " connecting" : connected ? "" : " offline"}`}

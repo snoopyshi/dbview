@@ -1,5 +1,5 @@
-import type { ResultView } from "./components/ResultsPanel";
-import { DEFAULT_SQL } from "./mock/data";
+import type { ResultView } from "./components/ResultsPanel.tsx";
+import { DEFAULT_SQL } from "./mock/data.ts";
 
 export type ConsoleTabState = {
   id: string;

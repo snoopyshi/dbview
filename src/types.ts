@@ -84,4 +84,23 @@ export type SqlErrorResult = {
   durationMs: number;
 };
 
+export type QueryHistoryEntry = {
+  connectionId: string;
+  sql: string;
+  explain: boolean;
+  timestamp: string;
+  success: boolean;
+};
+
+export type WorkspaceTab = {
+  id: string;
+  title: string;
+  sql: string;
+};
+
+export type WorkspaceFile = {
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+};
+
 export type ResultTab = SqlStatementResult | SqlErrorResult;

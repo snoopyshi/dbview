@@ -4,12 +4,17 @@ use crate::models::{
     SqlStatementResult, TestConnectionInput,
 };
 use crate::mysql::{self, Session};
+use crate::query_history::{
+    self, QueryHistoryEntry, delete_connection_history, list_connection_history, load_history,
+    record_entry, save_history,
+};
 use crate::schema_cache::{
     LoadedSchemaCache, delete_schema_cache, load_schema_cache, save_schema_cache,
 };
 use crate::secrets::{FileSecretStore, SecretStore};
 use crate::settings::{self, AppSettings};
 use crate::store::{load_connections, save_connections};
+use crate::workspace::{self, WorkspaceFile};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,12 +37,21 @@ pub enum SessionSlot {
     Reconnecting { connection_id: String },
 }
 
+#[derive(Clone)]
+pub struct InFlightQuery {
+    pub connection_id: String,
+    pub mysql_id: u32,
+}
+
 pub struct AppState {
     pub store_path: PathBuf,
     pub settings_path: PathBuf,
+    pub history_path: PathBuf,
+    pub workspace_path: PathBuf,
     pub cache_dir: PathBuf,
     pub secrets: FileSecretStore,
     pub live: Mutex<SessionSlot>,
+    pub inflight: std::sync::Mutex<Option<InFlightQuery>>,
     pub session_changed: Notify,
     pub epoch: AtomicU64,
     pub app: AppHandle,
@@ -53,9 +67,12 @@ impl AppState {
         Ok(Self {
             store_path: dir.join("connections.json"),
             settings_path: dir.join("settings.json"),
+            history_path: dir.join("query-history.json"),
+            workspace_path: dir.join("workspace.json"),
             cache_dir: dir.join("schema-cache"),
             secrets: FileSecretStore::new(dir.join("passwords.json")),
             live: Mutex::new(SessionSlot::Empty),
+            inflight: std::sync::Mutex::new(None),
             session_changed: Notify::new(),
             epoch: AtomicU64::new(0),
             app: app.clone(),
@@ -79,6 +96,18 @@ fn heartbeat_interval() -> Duration {
         .filter(|secs| *secs > 0)
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(DEFAULT_HEARTBEAT_SECS))
+}
+
+fn inflight_lock(state: &AppState) -> std::sync::MutexGuard<'_, Option<InFlightQuery>> {
+    state.inflight.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn set_inflight(state: &AppState, value: Option<InFlightQuery>) {
+    *inflight_lock(state) = value;
+}
+
+fn current_inflight(state: &AppState) -> Option<InFlightQuery> {
+    inflight_lock(state).clone()
 }
 
 fn current_epoch(state: &AppState) -> u64 {
@@ -367,6 +396,9 @@ pub async fn delete_connection(state: State<'_, AppState>, id: String) -> Result
     save_connections(&state.store_path, &records)?;
     // 连接记录已删除后，缓存必须清掉；本地密码删除失败不能挡住这一步。
     delete_schema_cache(&state.cache_dir, &id)?;
+    let mut history = load_history(&state.history_path)?;
+    delete_connection_history(&mut history, &id);
+    save_history(&state.history_path, &history)?;
     state.secrets.delete_password(&id)?;
     Ok(())
 }
@@ -513,7 +545,7 @@ pub async fn refresh_schema(state: State<'_, AppState>) -> Result<Vec<SchemaData
     fetch_and_store_schema(&state).await
 }
 
-/// 在当前会话执行一条 SQL。
+/// 在当前会话执行一条 SQL。开始时读取 CONNECTION_ID()，供取消使用。
 #[tauri::command]
 pub async fn execute_sql(
     state: State<'_, AppState>,
@@ -532,8 +564,29 @@ pub async fn execute_sql(
             }
         };
         connection_id = live.connection_id.clone();
-        match live.session.execute_sql(&sql).await {
-            Ok(results) => Ok(results),
+        match live.session.connection_id().await {
+            Ok(mysql_id) => {
+                set_inflight(
+                    &state,
+                    Some(InFlightQuery {
+                        connection_id: connection_id.clone(),
+                        mysql_id,
+                    }),
+                );
+                let executed = live.session.execute_sql(&sql).await;
+                set_inflight(&state, None);
+                match executed {
+                    Ok(results) => Ok(results),
+                    Err(err) => {
+                        if mysql::is_connection_lost(&err) {
+                            *guard = SessionSlot::Reconnecting {
+                                connection_id: connection_id.clone(),
+                            };
+                        }
+                        Err(err)
+                    }
+                }
+            }
             Err(err) => {
                 if mysql::is_connection_lost(&err) {
                     *guard = SessionSlot::Reconnecting {
@@ -546,16 +599,88 @@ pub async fn execute_sql(
     };
     match result {
         Ok(results) => Ok(results),
-        Err(err) => {
-            if mysql::is_connection_lost(&err) {
-                state.session_changed.notify_waiters();
-                let message = recover_lost_session(&state, connection_id, err).await;
-                Err(message)
-            } else {
-                Err(err)
-            }
-        }
+        Err(err) => finish_execute_error(&state, connection_id, err).await,
     }
+}
+
+async fn finish_execute_error(
+    state: &AppState,
+    connection_id: String,
+    err: String,
+) -> Result<Vec<SqlStatementResult>, String> {
+    if mysql::is_query_cancelled(&err) {
+        return Err(err);
+    }
+    if mysql::is_connection_lost(&err) {
+        state.session_changed.notify_waiters();
+        let message = recover_lost_session(state, connection_id, err).await;
+        Err(message)
+    } else {
+        Err(err)
+    }
+}
+
+/// 用另一条短连接对当前正在执行的语句发送 KILL QUERY。没有进行中的查询时为空操作。
+#[tauri::command]
+pub async fn cancel_query(state: State<'_, AppState>) -> Result<(), String> {
+    let Some(inflight) = current_inflight(&state) else {
+        return Ok(());
+    };
+    let records = load_connections(&state.store_path)?;
+    let record = records
+        .into_iter()
+        .find(|item| item.id == inflight.connection_id)
+        .ok_or_else(|| "连接不存在".to_string())?;
+    let password = state.secrets.get_password(&record.id)?;
+    mysql::kill_query(&record, &password, inflight.mysql_id).await
+}
+
+#[tauri::command]
+pub fn list_query_history(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<QueryHistoryEntry>, String> {
+    let history = load_history(&state.history_path)?;
+    Ok(list_connection_history(&history, &connection_id).to_vec())
+}
+
+#[tauri::command]
+pub fn record_query_history(
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+    explain: bool,
+    success: bool,
+) -> Result<Vec<QueryHistoryEntry>, String> {
+    if connection_id.trim().is_empty() || sql.trim().is_empty() {
+        return list_query_history(state, connection_id);
+    }
+    let mut history = load_history(&state.history_path)?;
+    record_entry(
+        &mut history,
+        QueryHistoryEntry {
+            connection_id: connection_id.clone(),
+            sql,
+            explain,
+            timestamp: query_history::now_timestamp(),
+            success,
+        },
+    );
+    save_history(&state.history_path, &history)?;
+    Ok(list_connection_history(&history, &connection_id).to_vec())
+}
+
+#[tauri::command]
+pub fn get_workspace(state: State<'_, AppState>) -> Result<Option<WorkspaceFile>, String> {
+    workspace::load_workspace(&state.workspace_path)
+}
+
+#[tauri::command]
+pub fn save_workspace(
+    state: State<'_, AppState>,
+    workspace: WorkspaceFile,
+) -> Result<WorkspaceFile, String> {
+    workspace::save_workspace(&state.workspace_path, &workspace)
 }
 
 #[cfg(test)]

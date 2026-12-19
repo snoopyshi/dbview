@@ -7,6 +7,7 @@ import type { ResultTab, SqlRowsResult } from "../types";
 export type ResultView =
   | { kind: "idle" }
   | { kind: "empty" }
+  | { kind: "cancelled" }
   | { kind: "batch"; items: ResultTab[]; activeIndex: number };
 
 type ResultsPanelProps = {
@@ -133,6 +134,13 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
           </div>
         ) : null}
 
+        {view.kind === "cancelled" ? (
+          <div className="results-empty">
+            <strong>查询已取消</strong>
+            <span>当前会话仍保持打开，可以继续执行</span>
+          </div>
+        ) : null}
+
         {active?.kind === "rows" ? <ResultGrid result={active} /> : null}
 
         {active?.kind === "exec" ? (
@@ -176,6 +184,12 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
         {view.kind === "idle" || view.kind === "empty" ? (
           <>
             <span>未执行</span>
+            <span />
+          </>
+        ) : null}
+        {view.kind === "cancelled" ? (
+          <>
+            <span>查询已取消</span>
             <span />
           </>
         ) : null}

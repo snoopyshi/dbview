@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  cancelQuery,
   connect,
   deleteConnection,
   disconnect,
   executeSql,
   getSettings,
+  getWorkspace,
   isDesktopApp,
   listConnections,
   listenOpenEditorFont,
   listenSessionEvents,
+  listQueryHistory,
   listSchema,
+  recordQueryHistory,
   refreshSchema,
   saveConnection,
   saveSettings,
+  saveWorkspace,
   testConnection,
 } from "./api";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -20,6 +25,7 @@ import { ConnectionDialog } from "./components/ConnectionDialog";
 import { ConsoleTabs } from "./components/ConsoleTabs";
 import { EditorFontDialog } from "./components/EditorFontDialog";
 import { ErrorBanner } from "./components/ErrorBanner";
+import { HistoryPanel } from "./components/HistoryPanel";
 import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { SqlConsole, type SqlConsoleHandle } from "./components/SqlConsole";
@@ -34,8 +40,17 @@ import {
   endExecution,
   tryBeginExecution,
 } from "./sql/executionGate";
+import { isQueryCancelled, isSessionLost } from "./sql/queryCancel";
 import { splitSql } from "./sql/splitSql";
-import type { Connection, ConnectionDraft, EditorSettings, ResultTab, SchemaDatabase } from "./types";
+import type {
+  Connection,
+  ConnectionDraft,
+  EditorSettings,
+  QueryHistoryEntry,
+  ResultTab,
+  SchemaDatabase,
+} from "./types";
+import { restoreWorkspaceTabs, workspaceFromTabs } from "./workspace";
 import "./styles/workspace.css";
 
 function parseMysqlError(text: string): { code: number; message: string } {
@@ -44,24 +59,6 @@ function parseMysqlError(text: string): { code: number; message: string } {
     return { code: Number(match[1]), message: match[2] };
   }
   return { code: 0, message: text };
-}
-
-function sessionRestored(message: string) {
-  return message.includes("连接已恢复，请重新执行");
-}
-
-function sessionLost(message: string) {
-  if (sessionRestored(message)) {
-    return false;
-  }
-  const lower = message.toLowerCase();
-  return (
-    message.includes("当前没有打开的连接") ||
-    lower.includes("gone away") ||
-    lower.includes("lost connection") ||
-    message.startsWith("2006:") ||
-    message.startsWith("2013:")
-  );
 }
 
 function wrapExplain(sqlText: string): string {
@@ -95,6 +92,9 @@ export default function App() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>([]);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [editorFont, setEditorFont] = useState<EditorSettings>(DEFAULT_EDITOR_FONT);
   const [fontDialogOpen, setFontDialogOpen] = useState(false);
   const activeConnectionIdRef = useRef<string | null>(null);
@@ -103,6 +103,7 @@ export default function App() {
   const fontDirtyRef = useRef(false);
   const persistDisabledRef = useRef(false);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const workspaceChainRef = useRef<Promise<void>>(Promise.resolve());
   const connectGenerationRef = useRef(0);
   activeConnectionIdRef.current = activeConnectionId;
   const blockRunRef = useRef(false);
@@ -158,6 +159,19 @@ export default function App() {
         setEditorFont(normalizeEditorSettings(settings));
       })
       .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    void getWorkspace()
+      .then((workspace) => {
+        const restored = restoreWorkspaceTabs(workspace);
+        setTabs(restored.tabs);
+        setActiveTabId(restored.activeTabId);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        setWorkspaceReady(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -233,11 +247,29 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!workspaceReady) return;
+    workspaceChainRef.current = workspaceChainRef.current.then(async () => {
+      if (!workspaceReady) return;
+      try {
+        await saveWorkspace(workspaceFromTabs(tabs, activeTabId));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("桌面窗口")) {
+          return;
+        }
+        setBanner(message);
+      }
+    });
+  }, [tabs, activeTabId, workspaceReady]);
+
   function clearSessionUi() {
     setActiveConnectionId(null);
     setSelectedColumn(null);
     setSchema(null);
     setSchemaError(null);
+    setHistoryOpen(false);
+    setHistoryEntries([]);
     setTabs((current) =>
       current.map((tab) => ({
         ...tab,
@@ -327,7 +359,21 @@ export default function App() {
     await openConnection(id);
   }
 
-  async function executeBatch(sqlText: string, tabId: string) {
+  async function rememberHistory(sql: string, explain: boolean, success: boolean) {
+    const connectionId = activeConnectionIdRef.current;
+    if (!connectionId) return;
+    try {
+      const next = await recordQueryHistory({ connectionId, sql, explain, success });
+      setHistoryEntries(next);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("桌面窗口")) {
+        setBanner(message);
+      }
+    }
+  }
+
+  async function executeBatch(sqlText: string, tabId: string, explain = false) {
     if (!connected) {
       endExecution(gateRef.current);
       return;
@@ -358,9 +404,15 @@ export default function App() {
         const started = performance.now();
         try {
           const results = await executeSql(statements[index]);
+          await rememberHistory(statements[index], explain, true);
           items.push(...results);
         } catch (error) {
           const raw = error instanceof Error ? error.message : String(error);
+          await rememberHistory(statements[index], explain, false);
+          if (isQueryCancelled(raw)) {
+            setTabResult(tabId, { kind: "cancelled" });
+            return;
+          }
           const parsed = parseMysqlError(raw);
           items.push({
             kind: "error",
@@ -374,7 +426,7 @@ export default function App() {
             items: [...items],
             activeIndex: items.length - 1,
           });
-          if (sessionLost(raw)) {
+          if (isSessionLost(raw)) {
             setActiveConnectionId(null);
             setSelectedColumn(null);
             setSchema(null);
@@ -395,6 +447,26 @@ export default function App() {
     }
   }
 
+  async function requestCancel() {
+    if (!executing) return;
+    try {
+      await cancelQuery();
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function openHistory() {
+    if (!activeConnectionId) return;
+    try {
+      const next = await listQueryHistory(activeConnectionId);
+      setHistoryEntries(next);
+      setHistoryOpen(true);
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function requestExecute(sqlText: string) {
     if (!activeTab || blockRunRef.current) return;
     if (!tryBeginExecution(gateRef.current, connected)) return;
@@ -404,13 +476,13 @@ export default function App() {
       setPendingDanger({ statements: dangerous, sqlText, tabId: activeTab.id });
       return;
     }
-    void executeBatch(sqlText, activeTab.id);
+    void executeBatch(sqlText, activeTab.id, false);
   }
 
   function requestExplain(sqlText: string) {
     if (!activeTab || blockRunRef.current) return;
     if (!tryBeginExecution(gateRef.current, connected)) return;
-    void executeBatch(wrapExplain(sqlText), activeTab.id);
+    void executeBatch(wrapExplain(sqlText), activeTab.id, true);
   }
 
   async function handleSaveConnection(draft: ConnectionDraft) {
@@ -528,6 +600,8 @@ export default function App() {
             connected={connected}
             connecting={connectingId !== null}
             executing={executing || pendingDanger !== null}
+            running={executing}
+            historyEnabled={connected}
             sessionLabel={sessionLabel}
             editorFont={editorFont}
             schemaNamespace={schemaNamespace}
@@ -535,8 +609,20 @@ export default function App() {
             onSqlChange={(value) => updateTab(activeTab.id, { sql: value })}
             onExecute={requestExecute}
             onExplain={requestExplain}
+            onCancel={() => void requestCancel()}
+            onOpenHistory={() => void openHistory()}
             onCancelConnecting={cancelConnecting}
           />
+          {historyOpen ? (
+            <HistoryPanel
+              entries={historyEntries}
+              onClose={() => setHistoryOpen(false)}
+              onPick={(entry) => {
+                updateTab(activeTab.id, { sql: entry.sql });
+                setHistoryOpen(false);
+              }}
+            />
+          ) : null}
           <ResultsPanel
             view={activeTab.resultView}
             onSelectTab={(index) => {
@@ -584,7 +670,7 @@ export default function App() {
           onConfirm={() => {
             const { sqlText, tabId } = pendingDanger;
             setPendingDanger(null);
-            void executeBatch(sqlText, tabId);
+            void executeBatch(sqlText, tabId, false);
           }}
         />
       ) : null}

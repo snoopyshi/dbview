@@ -3,10 +3,12 @@ mod fonts;
 mod menu;
 mod models;
 mod mysql;
+mod query_history;
 mod schema_cache;
 mod secrets;
 mod settings;
 mod store;
+mod workspace;
 
 use commands::AppState;
 use tauri::Manager;
@@ -34,6 +36,11 @@ pub fn run() {
             commands::list_schema,
             commands::refresh_schema,
             commands::execute_sql,
+            commands::cancel_query,
+            commands::list_query_history,
+            commands::record_query_history,
+            commands::get_workspace,
+            commands::save_workspace,
             commands::get_settings,
             commands::save_settings,
             commands::list_system_fonts

@@ -4,11 +4,13 @@ import type {
   Connection,
   ConnectionDraft,
   EditorSettings,
+  QueryHistoryEntry,
   SchemaDatabase,
   SessionLostEvent,
   SessionRestoredEvent,
   SqlStatementResult,
   SystemFont,
+  WorkspaceFile,
 } from "./types";
 
 const DESKTOP_ONLY = "请在 DBView 桌面窗口中使用连接功能";
@@ -83,6 +85,31 @@ export function refreshSchema() {
 
 export function executeSql(sql: string) {
   return call<SqlStatementResult[]>("execute_sql", { sql });
+}
+
+export function cancelQuery() {
+  return call<void>("cancel_query");
+}
+
+export function listQueryHistory(connectionId: string) {
+  return call<QueryHistoryEntry[]>("list_query_history", { connectionId });
+}
+
+export function recordQueryHistory(input: {
+  connectionId: string;
+  sql: string;
+  explain: boolean;
+  success: boolean;
+}) {
+  return call<QueryHistoryEntry[]>("record_query_history", input);
+}
+
+export function getWorkspace() {
+  return call<WorkspaceFile | null>("get_workspace");
+}
+
+export function saveWorkspace(workspace: WorkspaceFile) {
+  return call<WorkspaceFile>("save_workspace", { workspace });
 }
 
 export function getSettings() {

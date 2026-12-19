@@ -173,6 +173,28 @@ pub async fn test_connection(input: &TestConnectionInput) -> Result<(), String> 
     Ok(())
 }
 
+pub async fn kill_query(
+    record: &ConnectionRecord,
+    password: &str,
+    mysql_id: u32,
+) -> Result<(), String> {
+    let mut conn = open_conn(
+        &record.host,
+        record.port,
+        &record.database,
+        &record.username,
+        password,
+        record.ssl,
+    )
+    .await?;
+    let result = conn
+        .query_drop(format!("KILL QUERY {mysql_id}"))
+        .await
+        .map_err(format_mysql_error);
+    let _ = conn.disconnect().await;
+    result
+}
+
 impl Session {
     pub async fn connect(record: &ConnectionRecord, password: &str) -> Result<Self, String> {
         let conn = open_conn(
@@ -189,6 +211,16 @@ impl Session {
 
     pub async fn disconnect(self) -> Result<(), String> {
         self.conn.disconnect().await.map_err(format_mysql_error)
+    }
+
+    pub async fn connection_id(&mut self) -> Result<u32, String> {
+        let id: Option<u64> = self
+            .conn
+            .query_first("SELECT CONNECTION_ID()")
+            .await
+            .map_err(format_mysql_error)?;
+        id.map(|value| value as u32)
+            .ok_or_else(|| "无法读取 CONNECTION_ID()".to_string())
     }
 
     pub async fn ping(&mut self) -> Result<(), String> {
@@ -458,7 +490,14 @@ fn format_time(
     out
 }
 
+pub fn is_query_cancelled(message: &str) -> bool {
+    message.starts_with("1317:")
+}
+
 pub fn is_connection_lost(message: &str) -> bool {
+    if is_query_cancelled(message) {
+        return false;
+    }
     let lower = message.to_lowercase();
     lower.contains("gone away")
         || lower.contains("lost connection")
@@ -604,6 +643,15 @@ mod format_tests {
     }
 
     #[test]
+    fn mysql_1317_is_cancel_not_connection_loss() {
+        let message = "1317: Query execution was interrupted";
+        assert!(is_query_cancelled(message), "{message}");
+        assert!(!is_connection_lost(message), "{message}");
+        assert!(is_connection_lost("2006: MySQL server has gone away"));
+        assert!(!is_query_cancelled("2006: MySQL server has gone away"));
+    }
+
+    #[test]
     fn connect_timeout_message_is_detectable() {
         let message = connect_timeout_error();
         assert!(is_connect_timeout(&message), "{message}");
@@ -726,6 +774,52 @@ mod live_tests {
             err.contains("1064") || err.to_lowercase().contains("syntax"),
             "{err}"
         );
+        session.disconnect().await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn live_kill_query_cancels_sleep_and_keeps_session() {
+        if std::env::var("DBVIEW_LIVE_MYSQL").ok().as_deref() != Some("1") {
+            return;
+        }
+        let record = ConnectionRecord {
+            id: "live".into(),
+            name: "live".into(),
+            host: "127.0.0.1".into(),
+            port: std::env::var("DBVIEW_LIVE_MYSQL_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(3307),
+            database: "app".into(),
+            username: "app".into(),
+            ssl: false,
+        };
+        let mut session = Session::connect(&record, "password")
+            .await
+            .expect("connect");
+        let mysql_id = session.connection_id().await.expect("connection id");
+        let sleep = tokio::spawn(async move {
+            let result = session.execute_sql("SELECT SLEEP(8)").await;
+            (session, result)
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        kill_query(&record, "password", mysql_id)
+            .await
+            .expect("kill query");
+        let (mut session, result) = sleep.await.expect("join");
+        let err = result.expect_err("sleep should be interrupted");
+        assert!(is_query_cancelled(&err), "{err}");
+        assert!(!is_connection_lost(&err), "{err}");
+        let rows = session
+            .execute_sql("SELECT 1 AS n")
+            .await
+            .expect("session stays open");
+        match &rows[0] {
+            crate::models::SqlStatementResult::Rows { rows, .. } => {
+                assert_eq!(rows, &vec![vec!["1".to_string()]]);
+            }
+            other => panic!("expected rows, got {other:?}"),
+        }
         session.disconnect().await.expect("disconnect");
     }
 
