@@ -6,7 +6,7 @@ Guidance for coding agents working on **DBView**, a Tauri desktop database clien
 
 DBView is a personal desktop app: connect to databases, browse schemas, run SQL, and inspect results.
 
-**v1**, **v1.1**, **v1.2**, and **v1.3** are complete (`docs/v1/features.md`, `docs/v1.1/features.md`, `docs/v1.2/features.md`, `docs/v1.3/features.md`). New work should follow the current milestone docs; do not invent features outside them without asking.
+**v1**, **v1.1**, **v1.2**, **v1.3**, and **v1.4** are complete (`docs/v1/features.md`, `docs/v1.1/features.md`, `docs/v1.2/features.md`, `docs/v1.3/features.md`, `docs/v1.4/features.md`). New work should follow the current milestone docs; do not invent features outside them without asking.
 
 **Stack:** TypeScript + React (Vite) frontend, Rust backend via Tauri 2, package manager `pnpm`.
 
@@ -41,6 +41,7 @@ Frontend only: `pnpm dev`. Production build: `pnpm tauri build`.
 
 - Prefer documented product behavior in `docs/` over inventing UX
 - Secrets stay in the app data directory (`passwords.json`), not in `connections.json` and not in the UI
+- MCP token stays in `mcp-token`; it may appear in the local MCP dialog for copying, but never in connection records or agent SQL responses
 - When docs and code disagree, call it out and align with the user
 
 ## Pull requests

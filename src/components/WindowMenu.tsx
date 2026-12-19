@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 
 type WindowMenuProps = {
   onOpenEditorFont: () => void;
+  onOpenMcpInfo: () => void;
 };
 
-export function WindowMenu({ onOpenEditorFont }: WindowMenuProps) {
+export function WindowMenu({ onOpenEditorFont, onOpenMcpInfo }: WindowMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -40,6 +41,17 @@ export function WindowMenu({ onOpenEditorFont }: WindowMenuProps) {
         </button>
         {open ? (
           <div className="menu-pop" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => {
+                setOpen(false);
+                onOpenMcpInfo();
+              }}
+            >
+              本机 MCP…
+            </button>
             <button
               type="button"
               role="menuitem"
