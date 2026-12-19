@@ -133,6 +133,26 @@ export async function listenOpenEditorFont(handler: () => void): Promise<Unliste
   });
 }
 
+export type McpInfo = {
+  url: string;
+  token: string;
+  listening: boolean;
+  error: string | null;
+};
+
+export function getMcpInfo() {
+  return call<McpInfo>("get_mcp_info");
+}
+
+export async function listenOpenMcpInfo(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) {
+    return () => undefined;
+  }
+  return listen("open-mcp-info", () => {
+    handler();
+  });
+}
+
 export function isDesktopApp() {
   return isTauri();
 }

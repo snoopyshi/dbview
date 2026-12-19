@@ -10,6 +10,7 @@ import {
   isDesktopApp,
   listConnections,
   listenOpenEditorFont,
+  listenOpenMcpInfo,
   listenSessionEvents,
   listQueryHistory,
   listSchema,
@@ -24,6 +25,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectionDialog } from "./components/ConnectionDialog";
 import { ConsoleTabs } from "./components/ConsoleTabs";
 import { EditorFontDialog } from "./components/EditorFontDialog";
+import { McpInfoDialog } from "./components/McpInfoDialog";
 import { ErrorBanner } from "./components/ErrorBanner";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { ResultsPanel, type ResultView } from "./components/ResultsPanel";
@@ -99,6 +101,7 @@ export default function App() {
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [editorFont, setEditorFont] = useState<EditorSettings>(DEFAULT_EDITOR_FONT);
   const [fontDialogOpen, setFontDialogOpen] = useState(false);
+  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const activeConnectionIdRef = useRef<string | null>(null);
   const activeTabIdRef = useRef(activeTabId);
   const sqlConsoleRef = useRef<SqlConsoleHandle>(null);
@@ -112,7 +115,11 @@ export default function App() {
   activeTabIdRef.current = activeTabId;
   const blockRunRef = useRef(false);
   blockRunRef.current =
-    dialog !== null || pendingDelete !== null || pendingDanger !== null || fontDialogOpen;
+    dialog !== null ||
+    pendingDelete !== null ||
+    pendingDanger !== null ||
+    fontDialogOpen ||
+    mcpDialogOpen;
 
   const activeConnection = useMemo(
     () => connections.find((c) => c.id === activeConnectionId) ?? null,
@@ -221,6 +228,16 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listenOpenEditorFont(() => setFontDialogOpen(true)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenOpenMcpInfo(() => setMcpDialogOpen(true)).then((fn) => {
       unlisten = fn;
     });
     return () => {
@@ -600,7 +617,12 @@ export default function App() {
 
   return (
     <div className="app-root">
-      {isDesktopApp() ? null : <WindowMenu onOpenEditorFont={() => setFontDialogOpen(true)} />}
+      {isDesktopApp() ? null : (
+        <WindowMenu
+          onOpenEditorFont={() => setFontDialogOpen(true)}
+          onOpenMcpInfo={() => setMcpDialogOpen(true)}
+        />
+      )}
       <div className="shell">
         <Sidebar
           connections={connections}
@@ -719,6 +741,8 @@ export default function App() {
           onClose={() => setFontDialogOpen(false)}
         />
       ) : null}
+
+      {mcpDialogOpen ? <McpInfoDialog onClose={() => setMcpDialogOpen(false)} /> : null}
     </div>
   );
 }
