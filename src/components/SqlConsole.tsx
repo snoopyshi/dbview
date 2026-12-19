@@ -10,6 +10,8 @@ import type { EditorSettings } from "../types";
 export type SqlConsoleHandle = {
   /** Run the active selection or the full document. Returns false when the key should not be consumed. */
   run: () => boolean;
+  /** Select and scroll to a document range after a syntax check. */
+  reveal: (from: number, to: number) => void;
 };
 
 type SqlConsoleProps = {
@@ -18,6 +20,7 @@ type SqlConsoleProps = {
   connecting: boolean;
   executing: boolean;
   running: boolean;
+  checking: boolean;
   historyEnabled: boolean;
   sessionLabel: string;
   editorFont: EditorSettings;
@@ -26,6 +29,7 @@ type SqlConsoleProps = {
   onSqlChange: (value: string) => void;
   onExecute: (sql: string) => void;
   onExplain?: (sql: string) => void;
+  onCheck?: (doc: string, from: number, to: number) => void;
   onCancel?: () => void;
   onOpenHistory?: () => void;
   onCancelConnecting?: () => void;
@@ -45,6 +49,7 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
     connecting,
     executing,
     running,
+    checking,
     historyEnabled,
     sessionLabel,
     editorFont,
@@ -53,6 +58,7 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
     onSqlChange,
     onExecute,
     onExplain,
+    onCheck,
     onCancel,
     onOpenHistory,
     onCancelConnecting,
@@ -95,6 +101,18 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
         const view = viewRef.current;
         if (!view) return false;
         return runRef.current(view);
+      },
+      reveal: (from, to) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const length = view.state.doc.length;
+        const start = Math.max(0, Math.min(from, to, length));
+        const end = Math.max(start, Math.min(Math.max(from, to), length));
+        view.dispatch({
+          selection: { anchor: start, head: end },
+          effects: EditorView.scrollIntoView(start, { y: "center" }),
+        });
+        view.focus();
       },
     }),
     [],
@@ -207,6 +225,13 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
     onExplain?.(currentRunnableText());
   }
 
+  function check() {
+    const view = viewRef.current;
+    const doc = view ? view.state.doc.toString() : sql;
+    const range = view ? view.state.selection.main : selection;
+    onCheck?.(doc, range.from, range.to);
+  }
+
   return (
     <section className="sql-pane">
       <div className="toolbar">
@@ -233,6 +258,17 @@ export const SqlConsole = forwardRef<SqlConsoleHandle, SqlConsoleProps>(function
             disabled={!connected || executing || running || !runnable || !onExplain}
           >
             解释
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={check}
+            disabled={checking || executing || running || !runnable || !onCheck}
+          >
+            {checking ? "检查中" : "检查"}
           </button>
           <button
             type="button"

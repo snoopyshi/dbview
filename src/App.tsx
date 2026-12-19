@@ -41,6 +41,7 @@ import {
   tryBeginExecution,
 } from "./sql/executionGate";
 import { isQueryCancelled, isSessionLost } from "./sql/queryCancel";
+import { checkSqlSyntax } from "./sql/sqlSyntaxCheck";
 import { splitSql } from "./sql/splitSql";
 import type {
   Connection,
@@ -92,12 +93,14 @@ export default function App() {
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<QueryHistoryEntry[]>([]);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [editorFont, setEditorFont] = useState<EditorSettings>(DEFAULT_EDITOR_FONT);
   const [fontDialogOpen, setFontDialogOpen] = useState(false);
   const activeConnectionIdRef = useRef<string | null>(null);
+  const activeTabIdRef = useRef(activeTabId);
   const sqlConsoleRef = useRef<SqlConsoleHandle>(null);
   const gateRef = useRef(createExecutionGate());
   const fontDirtyRef = useRef(false);
@@ -106,6 +109,7 @@ export default function App() {
   const workspaceChainRef = useRef<Promise<void>>(Promise.resolve());
   const connectGenerationRef = useRef(0);
   activeConnectionIdRef.current = activeConnectionId;
+  activeTabIdRef.current = activeTabId;
   const blockRunRef = useRef(false);
   blockRunRef.current =
     dialog !== null || pendingDelete !== null || pendingDanger !== null || fontDialogOpen;
@@ -485,6 +489,37 @@ export default function App() {
     void executeBatch(wrapExplain(sqlText), activeTab.id, true);
   }
 
+  async function requestCheck(doc: string, from: number, to: number) {
+    if (!activeTab || blockRunRef.current || checking || executing) return;
+    const tabId = activeTab.id;
+    setChecking(true);
+    try {
+      const result = await checkSqlSyntax(doc, from, to);
+      if (result.ok) {
+        setTabResult(tabId, { kind: "syntax-ok", statementCount: result.statementCount });
+        return;
+      }
+      if (result.empty) {
+        setTabResult(tabId, { kind: "syntax-empty" });
+        return;
+      }
+      setTabResult(tabId, {
+        kind: "syntax-error",
+        statementIndex: result.issue.statementIndex,
+        message: result.issue.message,
+        line: result.issue.line,
+        column: result.issue.column,
+      });
+      if (activeTabIdRef.current === tabId) {
+        sqlConsoleRef.current?.reveal(result.issue.from, result.issue.to);
+      }
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : String(error));
+    } finally {
+      setChecking(false);
+    }
+  }
+
   async function handleSaveConnection(draft: ConnectionDraft) {
     const saved = await saveConnection(draft);
     await refreshConnections();
@@ -601,6 +636,7 @@ export default function App() {
             connecting={connectingId !== null}
             executing={executing || pendingDanger !== null}
             running={executing}
+            checking={checking}
             historyEnabled={connected}
             sessionLabel={sessionLabel}
             editorFont={editorFont}
@@ -609,6 +645,7 @@ export default function App() {
             onSqlChange={(value) => updateTab(activeTab.id, { sql: value })}
             onExecute={requestExecute}
             onExplain={requestExplain}
+            onCheck={(doc, from, to) => void requestCheck(doc, from, to)}
             onCancel={() => void requestCancel()}
             onOpenHistory={() => void openHistory()}
             onCancelConnecting={cancelConnecting}

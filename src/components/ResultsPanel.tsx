@@ -8,6 +8,15 @@ export type ResultView =
   | { kind: "idle" }
   | { kind: "empty" }
   | { kind: "cancelled" }
+  | { kind: "syntax-ok"; statementCount: number }
+  | { kind: "syntax-empty" }
+  | {
+      kind: "syntax-error";
+      statementIndex: number;
+      message: string;
+      line: number;
+      column: number;
+    }
   | { kind: "batch"; items: ResultTab[]; activeIndex: number };
 
 type ResultsPanelProps = {
@@ -141,6 +150,31 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
           </div>
         ) : null}
 
+        {view.kind === "syntax-ok" ? (
+          <div className="exec-panel">
+            <h3>语法检查通过</h3>
+            <div className="exec-affected">共 {view.statementCount} 条语句</div>
+            <div className="exec-msg">仅检查语法，不代表语句可以执行成功</div>
+          </div>
+        ) : null}
+
+        {view.kind === "syntax-empty" ? (
+          <div className="results-empty">
+            <strong>没有可检查的语句</strong>
+            <span>编写 SQL 后再检查语法</span>
+          </div>
+        ) : null}
+
+        {view.kind === "syntax-error" ? (
+          <div className="error-panel">
+            <h3>语句 {view.statementIndex} 语法错误</h3>
+            <div className="error-code">
+              第 {view.line} 行，第 {view.column} 列
+            </div>
+            <div className="error-msg">{view.message}</div>
+          </div>
+        ) : null}
+
         {active?.kind === "rows" ? <ResultGrid result={active} /> : null}
 
         {active?.kind === "exec" ? (
@@ -190,6 +224,26 @@ export function ResultsPanel({ view, onSelectTab }: ResultsPanelProps) {
         {view.kind === "cancelled" ? (
           <>
             <span>查询已取消</span>
+            <span />
+          </>
+        ) : null}
+        {view.kind === "syntax-ok" ? (
+          <>
+            <span>语法检查通过 · {view.statementCount} 条</span>
+            <span />
+          </>
+        ) : null}
+        {view.kind === "syntax-empty" ? (
+          <>
+            <span>没有可检查的语句</span>
+            <span />
+          </>
+        ) : null}
+        {view.kind === "syntax-error" ? (
+          <>
+            <span>
+              语法错误 · 语句 {view.statementIndex} · 第 {view.line} 行
+            </span>
             <span />
           </>
         ) : null}

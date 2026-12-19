@@ -1,6 +1,21 @@
-export function splitSql(sql: string): string[] {
-  const statements: string[] = [];
+export type SqlStatementRange = {
+  text: string;
+  from: number;
+  to: number;
+};
+
+function pushTrimmed(statements: SqlStatementRange[], raw: string, origin: number) {
+  const text = raw.trim();
+  if (!text) return;
+  const leading = raw.length - raw.trimStart().length;
+  const from = origin + leading;
+  statements.push({ text, from, to: from + text.length });
+}
+
+export function splitSqlRanges(sql: string): SqlStatementRange[] {
+  const statements: SqlStatementRange[] = [];
   let current = "";
+  let currentStart = 0;
   let index = 0;
 
   type Mode = "normal" | "squote" | "dquote" | "btick" | "line" | "block";
@@ -93,10 +108,10 @@ export function splitSql(sql: string): string[] {
     }
 
     if (char === ";") {
-      const trimmed = current.trim();
-      if (trimmed) statements.push(trimmed);
+      pushTrimmed(statements, current, currentStart);
       current = "";
       index += 1;
+      currentStart = index;
       continue;
     }
 
@@ -104,7 +119,10 @@ export function splitSql(sql: string): string[] {
     index += 1;
   }
 
-  const trimmed = current.trim();
-  if (trimmed) statements.push(trimmed);
+  pushTrimmed(statements, current, currentStart);
   return statements;
+}
+
+export function splitSql(sql: string): string[] {
+  return splitSqlRanges(sql).map((statement) => statement.text);
 }
