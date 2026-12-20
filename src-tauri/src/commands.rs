@@ -50,6 +50,7 @@ pub struct AppState {
     pub workspace_path: PathBuf,
     pub cache_dir: PathBuf,
     pub secrets: FileSecretStore,
+    pub mcp: std::sync::Arc<crate::mcp::McpRuntime>,
     pub live: Mutex<SessionSlot>,
     pub inflight: std::sync::Mutex<Option<InFlightQuery>>,
     pub session_changed: Notify,
@@ -64,6 +65,7 @@ impl AppState {
             .path()
             .app_data_dir()
             .map_err(|e| format!("无法解析应用数据目录: {e}"))?;
+        let token = crate::mcp_token::load_or_create_token(&dir.join("mcp-token"))?;
         Ok(Self {
             store_path: dir.join("connections.json"),
             settings_path: dir.join("settings.json"),
@@ -71,6 +73,11 @@ impl AppState {
             workspace_path: dir.join("workspace.json"),
             cache_dir: dir.join("schema-cache"),
             secrets: FileSecretStore::new(dir.join("passwords.json")),
+            mcp: std::sync::Arc::new(crate::mcp::McpRuntime::new(
+                dir.join("connections.json"),
+                dir.join("passwords.json"),
+                token,
+            )),
             live: Mutex::new(SessionSlot::Empty),
             inflight: std::sync::Mutex::new(None),
             session_changed: Notify::new(),
@@ -370,6 +377,15 @@ pub fn save_connection(
         if identity_changed {
             delete_schema_cache(&state.cache_dir, &id)?;
         }
+        if identity_changed {
+            tauri::async_runtime::spawn({
+                let mcp = state.mcp.clone();
+                let id = id.clone();
+                async move {
+                    mcp.drop_session(&id).await;
+                }
+            });
+        }
     } else {
         records.push(record.clone());
     }
@@ -396,6 +412,7 @@ pub async fn delete_connection(state: State<'_, AppState>, id: String) -> Result
     save_connections(&state.store_path, &records)?;
     // 连接记录已删除后，缓存必须清掉；本地密码删除失败不能挡住这一步。
     delete_schema_cache(&state.cache_dir, &id)?;
+    state.mcp.drop_session(&id).await;
     let mut history = load_history(&state.history_path)?;
     delete_connection_history(&mut history, &id);
     save_history(&state.history_path, &history)?;
@@ -509,7 +526,12 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     settings::load_settings(&state.settings_path)
 }
 
-/// 保存编辑器字体与字号到应用数据目录的 settings.json。
+/// 读取本机 MCP 地址、令牌和监听状态。
+#[tauri::command]
+pub fn get_mcp_info(state: State<'_, AppState>) -> crate::mcp::McpInfo {
+    state.mcp.info()
+}
+
 #[tauri::command]
 pub fn save_settings(
     state: State<'_, AppState>,

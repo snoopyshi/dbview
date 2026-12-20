@@ -1,5 +1,7 @@
 mod commands;
 mod fonts;
+mod mcp;
+mod mcp_token;
 mod menu;
 mod models;
 mod mysql;
@@ -7,11 +9,13 @@ mod query_history;
 mod schema_cache;
 mod secrets;
 mod settings;
+mod sql_allow;
+mod sql_split;
 mod store;
 mod workspace;
 
 use commands::AppState;
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,7 +24,9 @@ pub fn run() {
         .menu(|handle| menu::build(handle))
         .setup(|app| {
             let state = AppState::from_app(app.handle()).map_err(|e| e.to_string())?;
+            let mcp = state.mcp.clone();
             app.manage(state);
+            mcp::spawn(mcp);
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -43,8 +49,16 @@ pub fn run() {
             commands::save_workspace,
             commands::get_settings,
             commands::save_settings,
-            commands::list_system_fonts
+            commands::list_system_fonts,
+            commands::get_mcp_info
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit) {
+                if let Some(state) = app.try_state::<AppState>() {
+                    tauri::async_runtime::block_on(state.mcp.shutdown());
+                }
+            }
+        });
 }
