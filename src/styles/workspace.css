@@ -1054,6 +1054,10 @@ button {
   width: min(560px, 100%);
 }
 
+.mcp-dialog .check-row {
+  margin-bottom: 4px;
+}
+
 .mcp-copy-row {
   display: flex;
   align-items: center;

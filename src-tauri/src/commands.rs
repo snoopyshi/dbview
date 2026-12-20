@@ -526,10 +526,26 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     settings::load_settings(&state.settings_path)
 }
 
-/// 读取本机 MCP 地址、令牌和监听状态。
+/// 读取本机 MCP 地址、令牌、开关和监听状态。
 #[tauri::command]
 pub fn get_mcp_info(state: State<'_, AppState>) -> crate::mcp::McpInfo {
     state.mcp.info()
+}
+
+/// 打开或关闭本机 MCP，并记住这次选择。
+#[tauri::command]
+pub async fn set_mcp_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::mcp::McpInfo, String> {
+    settings::save_mcp_enabled(&state.settings_path, enabled)?;
+    state.mcp.set_enabled(enabled);
+    if enabled {
+        state.mcp.start().await;
+    } else {
+        state.mcp.stop().await;
+    }
+    Ok(state.mcp.info())
 }
 
 #[tauri::command]
@@ -537,7 +553,11 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    settings::save_settings(&state.settings_path, &settings)
+    settings::save_editor_font(
+        &state.settings_path,
+        &settings.editor_font_family,
+        settings.editor_font_size,
+    )
 }
 
 /// 列出本机已安装字体。等宽字体排在前面。结果在进程内缓存。

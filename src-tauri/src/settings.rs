@@ -11,6 +11,10 @@ fn default_editor_font_size() -> u32 {
     EDITOR_FONT_SIZE_DEFAULT
 }
 
+fn default_mcp_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -19,6 +23,8 @@ pub struct AppSettings {
     pub editor_font_family: String,
     #[serde(default = "default_editor_font_size")]
     pub editor_font_size: u32,
+    #[serde(default = "default_mcp_enabled")]
+    pub mcp_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -26,6 +32,7 @@ impl Default for AppSettings {
         Self {
             editor_font_family: String::new(),
             editor_font_size: EDITOR_FONT_SIZE_DEFAULT,
+            mcp_enabled: true,
         }
     }
 }
@@ -42,6 +49,25 @@ pub fn load_settings(path: &Path) -> Result<AppSettings, String> {
         Ok(settings) => Ok(sanitize_loaded(settings)),
         Err(_) => Ok(AppSettings::default()),
     }
+}
+
+/// Update editor font fields and keep the saved MCP switch.
+pub fn save_editor_font(
+    path: &Path,
+    editor_font_family: &str,
+    editor_font_size: u32,
+) -> Result<AppSettings, String> {
+    let mut settings = load_settings(path)?;
+    settings.editor_font_family = editor_font_family.to_string();
+    settings.editor_font_size = editor_font_size;
+    save_settings(path, &settings)
+}
+
+/// Persist the MCP switch without changing editor font settings.
+pub fn save_mcp_enabled(path: &Path, mcp_enabled: bool) -> Result<AppSettings, String> {
+    let mut settings = load_settings(path)?;
+    settings.mcp_enabled = mcp_enabled;
+    save_settings(path, &settings)
 }
 
 pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<AppSettings, String> {
@@ -73,6 +99,7 @@ pub fn normalize_settings(settings: AppSettings) -> Result<AppSettings, String> 
     Ok(AppSettings {
         editor_font_family: family.to_string(),
         editor_font_size: settings.editor_font_size,
+        mcp_enabled: settings.mcp_enabled,
     })
 }
 
@@ -95,6 +122,7 @@ fn sanitize_loaded(settings: AppSettings) -> AppSettings {
     AppSettings {
         editor_font_family,
         editor_font_size,
+        mcp_enabled: settings.mcp_enabled,
     }
 }
 
@@ -128,6 +156,7 @@ mod tests {
             &AppSettings {
                 editor_font_family: "  JetBrains Mono  ".into(),
                 editor_font_size: 16,
+                mcp_enabled: true,
             },
         )
         .unwrap();
@@ -168,10 +197,91 @@ mod tests {
             &AppSettings {
                 editor_font_family: "Menlo".into(),
                 editor_font_size: 9,
+                mcp_enabled: true,
             },
         )
         .unwrap_err();
         assert!(err.contains("字号"));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn missing_file_enables_mcp_by_default() {
+        let path = temp_file();
+        let loaded = load_settings(&path).unwrap();
+        assert!(loaded.mcp_enabled);
+    }
+
+    #[test]
+    fn legacy_settings_without_mcp_flag_stay_enabled() {
+        let path = temp_file();
+        fs::write(&path, r#"{"editorFontFamily":"Menlo","editorFontSize":14}"#).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(loaded.mcp_enabled);
+        assert_eq!(loaded.editor_font_family, "Menlo");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saving_editor_font_keeps_disabled_mcp() {
+        let path = temp_file();
+        save_settings(
+            &path,
+            &AppSettings {
+                editor_font_family: "Menlo".into(),
+                editor_font_size: 14,
+                mcp_enabled: false,
+            },
+        )
+        .unwrap();
+        let saved = save_editor_font(&path, "JetBrains Mono", 16).unwrap();
+        assert_eq!(saved.editor_font_family, "JetBrains Mono");
+        assert_eq!(saved.editor_font_size, 16);
+        assert!(!saved.mcp_enabled);
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.mcp_enabled);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saving_mcp_switch_keeps_editor_font() {
+        let path = temp_file();
+        save_settings(
+            &path,
+            &AppSettings {
+                editor_font_family: "Menlo".into(),
+                editor_font_size: 15,
+                mcp_enabled: true,
+            },
+        )
+        .unwrap();
+        let saved = save_mcp_enabled(&path, false).unwrap();
+        assert!(!saved.mcp_enabled);
+        assert_eq!(saved.editor_font_family, "Menlo");
+        assert_eq!(saved.editor_font_size, 15);
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.mcp_enabled);
+        assert_eq!(loaded.editor_font_family, "Menlo");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mcp_enabled_roundtrip() {
+        let path = temp_file();
+        let saved = save_settings(
+            &path,
+            &AppSettings {
+                editor_font_family: String::new(),
+                editor_font_size: 13,
+                mcp_enabled: false,
+            },
+        )
+        .unwrap();
+        assert!(!saved.mcp_enabled);
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.mcp_enabled);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("mcpEnabled"));
+        let _ = fs::remove_file(&path);
     }
 }

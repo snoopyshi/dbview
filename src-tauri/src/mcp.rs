@@ -34,6 +34,7 @@ pub const MCP_PATH: &str = "/mcp";
 pub struct McpInfo {
     pub url: String,
     pub token: String,
+    pub enabled: bool,
     pub listening: bool,
     pub error: Option<String>,
 }
@@ -44,10 +45,12 @@ pub struct McpRuntime {
     pub token: String,
     sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
     status: std::sync::Mutex<McpStatus>,
+    shutdown_tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 #[derive(Clone)]
 struct McpStatus {
+    enabled: bool,
     listening: bool,
     error: Option<String>,
 }
@@ -60,9 +63,11 @@ impl McpRuntime {
             token,
             sessions: Mutex::new(HashMap::new()),
             status: std::sync::Mutex::new(McpStatus {
+                enabled: true,
                 listening: false,
                 error: None,
             }),
+            shutdown_tx: std::sync::Mutex::new(None),
         }
     }
 
@@ -71,8 +76,17 @@ impl McpRuntime {
         McpInfo {
             url: format!("http://{MCP_HOST}:{MCP_PORT}{MCP_PATH}"),
             token: self.token.clone(),
+            enabled: status.enabled,
             listening: status.listening,
             error: status.error.clone(),
+        }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        let mut status = self.status.lock().unwrap_or_else(|err| err.into_inner());
+        status.enabled = enabled;
+        if !enabled {
+            status.error = None;
         }
     }
 
@@ -80,6 +94,20 @@ impl McpRuntime {
         let mut status = self.status.lock().unwrap_or_else(|err| err.into_inner());
         status.listening = listening;
         status.error = error;
+    }
+
+    fn take_shutdown(&self) -> Option<tokio::sync::oneshot::Sender<()>> {
+        self.shutdown_tx
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+    }
+
+    fn store_shutdown(&self, tx: tokio::sync::oneshot::Sender<()>) {
+        *self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(tx);
     }
 
     pub async fn drop_session(&self, connection_id: &str) {
@@ -179,7 +207,41 @@ impl McpRuntime {
         Ok(results)
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn stop(&self) {
+        if let Some(tx) = self.take_shutdown() {
+            let _ = tx.send(());
+        }
+        for _ in 0..40 {
+            let listening = self.info().listening;
+            let still_running = self
+                .shutdown_tx
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_some();
+            if !listening && !still_running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        self.drop_all_sessions().await;
+        self.set_status(false, None);
+    }
+
+    pub async fn start(self: &Arc<Self>) {
+        if self.info().listening {
+            return;
+        }
+        spawn(self.clone());
+        for _ in 0..40 {
+            let info = self.info();
+            if info.listening || info.error.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn drop_all_sessions(&self) {
         let sessions = {
             let mut guard = self.sessions.lock().await;
             guard.drain().map(|(_, session)| session).collect::<Vec<_>>()
@@ -189,7 +251,10 @@ impl McpRuntime {
                 let _ = mutex.into_inner().disconnect().await;
             }
         }
-        self.set_status(false, None);
+    }
+
+    pub async fn shutdown(&self) {
+        self.stop().await;
     }
 }
 
@@ -326,18 +391,32 @@ pub async fn serve_on(runtime: Arc<McpRuntime>, addr: SocketAddr) -> Result<(), 
         .route_service(MCP_PATH, service)
         .layer(middleware::from_fn_with_state(auth, require_token));
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("无法启动 MCP 服务: {e}"))?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    runtime.store_shutdown(shutdown_tx);
+
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            let _ = runtime.take_shutdown();
+            return Err(format!("无法启动 MCP 服务: {err}"));
+        }
+    };
     runtime.set_status(true, None);
-    axum::serve(listener, router)
+    let serve_result = axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        })
         .await
-        .map_err(|e| format!("MCP 服务已停止: {e}"))?;
+        .map_err(|e| format!("MCP 服务已停止: {e}"));
+    let _ = runtime.take_shutdown();
     runtime.set_status(false, None);
-    Ok(())
+    serve_result
 }
 
 pub fn spawn(runtime: Arc<McpRuntime>) {
+    if runtime.info().listening {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         if let Err(err) = serve(runtime.clone()).await {
             runtime.set_status(false, Some(err));
@@ -577,5 +656,90 @@ mod tests {
             "{reject_body}"
         );
         assert!(!reject_body.contains("super-secret-password"), "{reject_body}");
+    }
+
+    #[tokio::test]
+    async fn info_reports_mcp_enabled_by_default() {
+        let dir = temp_dir("dbview-mcp-enabled-default");
+        let runtime = McpRuntime::new(
+            dir.join("connections.json"),
+            dir.join("passwords.json"),
+            "token".into(),
+        );
+        let info = runtime.info();
+        assert!(info.enabled);
+        assert_eq!(info.token, "token");
+        assert!(info.url.contains("/mcp"));
+    }
+
+    #[tokio::test]
+    async fn stopping_mcp_releases_the_port_and_keeps_copyable_config() {
+        let dir = temp_dir("dbview-mcp-stop");
+        let token = load_or_create_token(&dir.join("mcp-token")).unwrap();
+        let runtime = Arc::new(McpRuntime::new(
+            dir.join("connections.json"),
+            dir.join("passwords.json"),
+            token.clone(),
+        ));
+        let addr = start_server(runtime.clone()).await;
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
+        let (ok, _) = http_post(addr, Some(&token), None, body).await;
+        assert_eq!(ok, 200);
+
+        runtime.stop().await;
+        let info = runtime.info();
+        assert!(!info.listening);
+        assert_eq!(info.token, token);
+        assert!(info.url.contains("/mcp"));
+
+        let connect = tokio::net::TcpStream::connect(addr).await;
+        assert!(connect.is_err(), "MCP port should be closed after stop");
+    }
+
+    #[tokio::test]
+    async fn mcp_can_listen_again_after_stop() {
+        let dir = temp_dir("dbview-mcp-restart");
+        let token = load_or_create_token(&dir.join("mcp-token")).unwrap();
+        let runtime = Arc::new(McpRuntime::new(
+            dir.join("connections.json"),
+            dir.join("passwords.json"),
+            token.clone(),
+        ));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let first = runtime.clone();
+        tokio::spawn(async move {
+            let _ = serve_on(first, addr).await;
+        });
+        wait_until_listening(addr).await;
+        runtime.stop().await;
+
+        let second = runtime.clone();
+        tokio::spawn(async move {
+            let _ = serve_on(second, addr).await;
+        });
+        wait_until_listening(addr).await;
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#;
+        let (ok, response) = http_post(addr, Some(&token), None, body).await;
+        assert_eq!(ok, 200, "{response}");
+        runtime.stop().await;
+    }
+
+    async fn wait_until_listening(addr: SocketAddr) {
+        let mut last_err = None;
+        for _ in 0..20 {
+            match tokio::net::TcpStream::connect(addr).await {
+                Ok(_) => return,
+                Err(err) => {
+                    last_err = Some(err);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
+        panic!("server did not start: {:?}", last_err);
     }
 }

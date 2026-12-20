@@ -25,8 +25,14 @@ pub fn run() {
         .setup(|app| {
             let state = AppState::from_app(app.handle()).map_err(|e| e.to_string())?;
             let mcp = state.mcp.clone();
+            let enabled = settings::load_settings(&state.settings_path)
+                .map(|settings| settings.mcp_enabled)
+                .unwrap_or(true);
+            mcp.set_enabled(enabled);
             app.manage(state);
-            mcp::spawn(mcp);
+            if enabled {
+                mcp::spawn(mcp);
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -50,7 +56,8 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::list_system_fonts,
-            commands::get_mcp_info
+            commands::get_mcp_info,
+            commands::set_mcp_enabled
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

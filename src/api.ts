@@ -136,12 +136,17 @@ export async function listenOpenEditorFont(handler: () => void): Promise<Unliste
 export type McpInfo = {
   url: string;
   token: string;
+  enabled: boolean;
   listening: boolean;
   error: string | null;
 };
 
 export function getMcpInfo() {
   return call<McpInfo>("get_mcp_info");
+}
+
+export function setMcpEnabled(enabled: boolean) {
+  return call<McpInfo>("set_mcp_enabled", { enabled });
 }
 
 export async function listenOpenMcpInfo(handler: () => void): Promise<UnlistenFn> {

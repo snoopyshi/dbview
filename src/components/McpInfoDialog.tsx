@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { getMcpInfo, type McpInfo } from "../api";
+import { getMcpInfo, setMcpEnabled, type McpInfo } from "../api";
+import { mcpStatusText } from "../mcpStatus";
 
 type McpInfoDialogProps = {
   onClose: () => void;
@@ -18,6 +19,7 @@ export function McpInfoDialog({ onClose }: McpInfoDialogProps) {
   const [info, setInfo] = useState<McpInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"url" | "token" | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -45,13 +47,25 @@ export function McpInfoDialog({ onClose }: McpInfoDialogProps) {
     }
   }
 
-  const status = info
-    ? info.listening
-      ? "MCP 正在监听本机地址。"
-      : info.error
-        ? `MCP 未启动：${info.error}`
-        : "MCP 尚未开始监听。"
-    : null;
+  async function handleToggle(enabled: boolean) {
+    setSaving(true);
+    try {
+      const next = await setMcpEnabled(enabled);
+      setInfo(next);
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      try {
+        setInfo(await getMcpInfo());
+      } catch {
+        // Keep the previous switch state if status cannot be reloaded.
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const status = info ? mcpStatusText(info) : null;
 
   return (
     <div className="overlay" role="presentation" onClick={onClose}>
@@ -69,6 +83,15 @@ export function McpInfoDialog({ onClose }: McpInfoDialogProps) {
         </div>
         <div className="dialog-body">
           {error ? <div className="banner banner-danger">{error}</div> : null}
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={info?.enabled ?? true}
+              disabled={!info || saving}
+              onChange={(event) => void handleToggle(event.target.checked)}
+            />
+            <span>启用本机 MCP</span>
+          </label>
           {status ? <div className="dialog-sub">{status}</div> : null}
           <div className="field">
             <label htmlFor="mcp-url">地址</label>
